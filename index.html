@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brick Flyer</title>
+<meta name="claude:search" content="Brick Flyer is a 3D browser game where you build your own plane from toy bricks and thin wing plates in a 3D hangar you can spin around. Pieces hold only through their studs, so wings are built from overlapping plate layers. Fly in full 3D through wind, rising air, rain, fog and night, win medals in challenges, and earn coins for taller ramps and stronger engines. A step-by-step guide helps with the first plane.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="flight.css">
+</head>
+<body>
+
+<main id="hangar">
+  <header class="top">
+    <h1><span class="studs" aria-hidden="true"><i></i><i></i></span>Brick Flyer</h1>
+    <span class="sp"></span>
+    <button class="tbtn" id="guideBtn" type="button" title="A step-by-step guide to your first plane">Guide</button>
+    <button class="chip medals" id="medalsBtn" type="button" aria-haspopup="dialog" aria-controls="chPanel"><span class="medal m3" aria-hidden="true"></span><small>Medals</small><span class="num" id="medalCount">0</span></button>
+    <div class="chip"><small>Best</small><span class="num" id="best">0 m</span></div>
+    <div class="chip coins"><small>Coins</small><span class="num" id="coins">0</span></div>
+    <button class="tbtn snd" id="soundBtn" type="button" aria-pressed="true" aria-label="Sound on" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path class="spk" d="M3 7.5h3l4-3.5v12l-4-3.5H3z"/><path class="wav" d="M13 7a4 4 0 0 1 0 6M15.3 4.8a7 7 0 0 1 0 10.4"/><path class="mute" d="M13 7.5l5 5M18 7.5l-5 5"/></svg></button>
+  </header>
+
+  <div class="hgrid">
+    <section class="col palette" aria-labelledby="palTitle">
+      <h2 id="palTitle">Bricks</h2>
+      <div class="ptabs" id="palTabs" role="tablist" aria-label="Piece groups"></div>
+      <div class="pal" id="palette"></div>
+      <details class="hold" id="holdHelp" open>
+        <summary>How bricks hold</summary>
+        <p>Pieces hold only by their studs: one must sit on top of, or under, another.</p>
+        <p>Pieces that only touch side by side are loose, like a wing of plates laid edge to edge.</p>
+        <svg class="holdpic" viewBox="0 0 180 86" role="img" aria-label="Two plates side by side are loose. A second layer over the seam holds them. A side-stud brick holds a plate on its side.">
+          <g font-size="10" font-weight="800" text-anchor="middle">
+            <!-- loose: edge to edge -->
+            <rect x="4" y="30" width="22" height="7" rx="1" fill="#1c6fd0"/><rect x="27" y="30" width="22" height="7" rx="1" fill="#6cc3f0"/>
+            <rect x="8" y="27" width="5" height="3" fill="#1c6fd0"/><rect x="17" y="27" width="5" height="3" fill="#1c6fd0"/>
+            <rect x="31" y="27" width="5" height="3" fill="#6cc3f0"/><rect x="40" y="27" width="5" height="3" fill="#6cc3f0"/>
+            <path d="M26.5 22v22" stroke="#de6e00" stroke-width="1.6" stroke-dasharray="2 2"/>
+            <text x="28" y="58" fill="#c45f00">✗ loose</text>
+            <text x="28" y="70" fill="#5b667a" font-weight="700" font-size="8.5">edge to edge</text>
+            <!-- holds: overlapping layer -->
+            <rect x="64" y="34" width="22" height="7" rx="1" fill="#1c6fd0"/><rect x="87" y="34" width="22" height="7" rx="1" fill="#6cc3f0"/>
+            <rect x="75" y="27" width="22" height="7" rx="1" fill="#f7c614"/>
+            <rect x="79" y="24" width="5" height="3" fill="#f7c614"/><rect x="88" y="24" width="5" height="3" fill="#f7c614"/>
+            <text x="86.5" y="58" fill="#1f7a3a">✓ holds</text>
+            <text x="86.5" y="70" fill="#5b667a" font-weight="700" font-size="8.5">2 layers</text>
+            <!-- holds: connector -->
+            <rect x="128" y="26" width="14" height="14" rx="1" fill="#9aa3ad"/><rect x="142" y="29" width="3" height="4" fill="#9aa3ad"/><rect x="142" y="35" width="3" height="4" fill="#9aa3ad"/>
+            <rect x="145" y="30" width="30" height="7" rx="1" fill="#2f9e4d"/>
+            <text x="150" y="58" fill="#1f7a3a">✓ holds</text>
+            <text x="150" y="70" fill="#5b667a" font-weight="700" font-size="8.5">connector</text>
+          </g>
+        </svg>
+        <p>Lock a seam with a second plate layer that overlaps it, a strut or a brace.</p>
+        <p>Side-stud bricks, brackets, hinges and braces hold sideways; flaps and rudders clip on.</p>
+      </details>
+    </section>
+
+    <section class="build" aria-label="Build area">
+      <div class="toolbar" role="toolbar" aria-label="Tools">
+        <div class="seg" id="tools"></div>
+        <div class="seg">
+          <button class="btn ico" id="undo" type="button" title="Undo (Ctrl+Z)" aria-label="Undo">&#8630;</button>
+          <button class="btn ico" id="redo" type="button" title="Redo (Ctrl+Y)" aria-label="Redo">&#8631;</button>
+        </div>
+        <button class="btn tog mirror" id="mirror" type="button" aria-pressed="true" title="Mirror: build both wings at once (X)">
+          <span class="mi" aria-hidden="true"></span>Mirror <b id="mirrorTxt">on</b>
+        </button>
+        <button class="btn tog paintTog" id="paintTog" type="button" aria-pressed="false" title="On: drag one finger to place a row. Off: drag one finger to turn the view.">Paint</button>
+        <span class="status" id="status" aria-live="polite"></span>
+        <button class="btn go" id="launch" type="button"><span class="lt">Launch</span><small class="why" id="launchWhy" hidden></small></button>
+      </div>
+
+      <div class="viewwrap" id="viewWrap">
+        <div class="view3d" id="view3d" role="img" aria-label="3D build area. The nose points to plus X. Use the view buttons to look from the front, side or top."></div>
+        <div class="views" role="group" aria-label="Camera views">
+          <button class="btn sm vbtn" id="viewFront" type="button" title="Look from the front">Front</button>
+          <button class="btn sm vbtn" id="viewSide" type="button" title="Look from the side">Side</button>
+          <button class="btn sm vbtn" id="viewTop" type="button" title="Look from the top: judge the wingspan here">Top</button>
+          <button class="btn sm vbtn" id="view3dBtn" type="button" title="Free 3D view from the front right">3D</button>
+          <button class="btn sm vbtn fit" id="viewFit" type="button" title="Fit the whole plane in the view">Fit</button>
+        </div>
+        <div class="layerbox" id="layerBox">
+          <span class="lbl">Build height</span>
+          <button class="btn ico sm" id="layerDown" type="button" aria-label="Lower build height (Page Down)" title="Lower (PgDn)">&minus;</button>
+          <input type="range" id="layer" min="0" max="13" step="1" value="0" aria-label="Build height in layers">
+          <button class="btn ico sm" id="layerUp" type="button" aria-label="Raise build height (Page Up)" title="Raise (PgUp)">+</button>
+          <output id="layerTxt" class="num" for="layer">on the plate</output>
+          <button class="btn sm tog stepbtn" id="layerStep" type="button" aria-pressed="false" hidden>Step: plate</button>
+        </div>
+        <p class="hint" id="hint"></p>
+        <span class="legend vlegend">
+          <span><i class="mk-bal" aria-hidden="true"></i> Balance</span>
+          <span><i class="mk-lift" aria-hidden="true"></i> Lift centre</span>
+          <span id="legLoose" hidden><i class="mk-loose" aria-hidden="true"></i> Loose</span>
+          <span id="legWeak" hidden><i class="mk-weak" aria-hidden="true"></i> Weak spot</span>
+          <span id="legJoint" hidden><i class="mk-joint" aria-hidden="true"></i> Joint</span>
+        </span>
+        <div class="vlabels" id="vlabels" aria-hidden="true"></div>
+        <div class="coach" id="coach" role="region" aria-label="Guide" aria-live="polite" hidden>
+          <div class="coachhead"><span class="coachstep" id="coachStep">Guide</span><button class="linkbtn" id="coachSkip" type="button">Skip guide</button></div>
+          <b class="coachtitle" id="coachTitle"></b>
+          <p class="coachtext" id="coachText"></p>
+          <div class="coachbtns" id="coachBtns"></div>
+        </div>
+        <div class="nogl" id="noGl" hidden>
+          <b>3D does not work here.</b>
+          <span>Your browser has WebGL turned off or does not support it. Try another browser or turn on hardware acceleration.</span>
+        </div>
+      </div>
+
+      <div class="underbar">
+        <span class="seg">
+          <span class="lbl">Show</span>
+          <button class="btn tog sm" id="showLift" type="button" aria-pressed="false" title="Show lift and wingspan (L)">Lift</button>
+          <button class="btn tog sm" id="showDrag" type="button" aria-pressed="false" title="Show air drag (D)">Air drag</button>
+          <button class="btn tog sm" id="showWeak" type="button" aria-pressed="true" title="Show weak spots (K)">Weak spots</button>
+          <button class="btn tog sm" id="showJoints" type="button" aria-pressed="false" title="Show where pieces hold each other (J)">Joints</button>
+        </span>
+        <span class="seg shift" aria-label="Move whole plane">
+          <span class="lbl">Move all</span>
+          <button class="btn sm" id="shiftF" type="button" title="Move whole plane forward">Fwd</button>
+          <button class="btn sm" id="shiftB" type="button" title="Move whole plane back">Back</button>
+          <button class="btn sm" id="shiftL" type="button" title="Move whole plane left">Left</button>
+          <button class="btn sm" id="shiftR" type="button" title="Move whole plane right">Right</button>
+          <button class="btn sm" id="shiftU" type="button" title="Move whole plane up">Up</button>
+          <button class="btn sm" id="shiftD" type="button" title="Move whole plane down">Down</button>
+        </span>
+        <button class="btn sm" id="clear" type="button">Clear all</button>
+      </div>
+
+      <div class="selbar" id="selbar">
+        <div class="selnow">
+          <canvas id="selIcon" width="112" height="64" aria-hidden="true"></canvas>
+          <div class="selname"><b id="selName">Brick</b><span id="selDesc"></span><span id="selBuy"></span></div>
+        </div>
+        <div class="selgrp sizegrp"><span class="lbl">Size <kbd>[</kbd> <kbd>]</kbd></span><div class="sizes" id="sizes"></div></div>
+        <div class="selgrp" id="turnGrp"><span class="lbl">Turn <kbd>R</kbd></span><div class="turns" id="turns"></div><span class="noturn" id="noTurn" hidden>Does not turn</span>
+          <button class="btn sm tog" id="flip" type="button" aria-pressed="false" title="Upside down (F)">Upside down <kbd>F</kbd></button></div>
+        <div class="selgrp"><span class="lbl">Colour <kbd>C</kbd> <span id="colName"></span></span><div class="colors" id="colors"></div></div>
+      </div>
+    </section>
+
+    <aside class="col side" aria-label="Plane stats and shop">
+      <div class="box mode" id="modeBox" aria-live="polite" hidden></div>
+      <div class="box fc" id="forecast" aria-live="polite" hidden></div>
+      <div class="box">
+        <h3>Your plane</h3>
+        <div class="span" id="spanBox"><small>Wingspan</small><b class="num" id="spanVal">0 m</b></div>
+        <dl class="stats num" id="stats"></dl>
+        <div class="ctrls" id="ctrls"></div>
+        <div class="bal" aria-hidden="true"><i id="balMark"></i></div>
+        <div class="balcap"><span>Tail-heavy</span><span>Balanced</span><span>Nose-heavy</span></div>
+        <p class="balnow" id="balNow"></p>
+        <div class="bal side2" aria-hidden="true"><i id="sideMark"></i></div>
+        <div class="balcap"><span>Left heavy</span><span>Even</span><span>Right heavy</span></div>
+        <p class="balnow" id="sideNow"></p>
+        <ul class="warn" id="warn"></ul>
+      </div>
+      <div class="box">
+        <h3>Launch ramp</h3>
+        <div id="rampShop"></div>
+      </div>
+      <div class="box">
+        <h3>Engines</h3>
+        <div id="engineShop"></div>
+      </div>
+      <div class="box">
+        <h3>Saved designs</h3>
+        <div id="slots"></div>
+        <h4>Example planes</h4>
+        <div class="examples" id="examples"></div>
+      </div>
+      <div class="box">
+        <label class="assist"><input type="checkbox" id="assist"> <span><b>Flight assist</b><small>Keeps the wings level and the nose straight.</small></span></label>
+        <div class="gfx" id="gfxBox" hidden>
+          <span class="gfxlbl" id="gfxLbl"><b>Graphics</b><small>Low runs smoothest on a laptop.</small></span>
+          <div class="seg3" role="radiogroup" aria-labelledby="gfxLbl">
+            <button type="button" role="radio" id="gfx-auto" aria-checked="true">Auto</button>
+            <button type="button" role="radio" id="gfx-low" aria-checked="false">Low</button>
+            <button type="button" role="radio" id="gfx-high" aria-checked="false">High</button>
+          </div>
+        </div>
+      </div>
+      <div class="box help">
+        <h3>How to build</h3>
+        <ul class="keys">
+          <li>Click to place. Drag to place a row.</li>
+          <li>Right-drag to turn the view. Wheel to zoom. Middle-drag to pan.</li>
+          <li>Right-click a piece to erase it.</li>
+          <li><kbd>B</kbd> place <kbd>E</kbd> erase <kbd>I</kbd> pick <kbd>P</kbd> colour</li>
+          <li><kbd>R</kbd> turn <kbd>F</kbd> flip <kbd>[</kbd> <kbd>]</kbd> size <kbd>C</kbd> colour <kbd>X</kbd> mirror</li>
+          <li><kbd>PgUp</kbd> <kbd>PgDn</kbd> build height. A brick is 3 plates tall; "Step: brick" jumps whole bricks.</li>
+          <li><kbd>Ctrl</kbd>+<kbd>Z</kbd> undo, <kbd>Ctrl</kbd>+<kbd>Y</kbd> redo</li>
+          <li><kbd>L</kbd> lift <kbd>D</kbd> air drag <kbd>K</kbd> weak spots <kbd>J</kbd> joints</li>
+          <li>Orange pieces are loose. Launch waits until every piece holds.</li>
+        </ul>
+        <p class="howfly">In flight: <kbd>W</kbd> <kbd>S</kbd> nose, <kbd>A</kbd> <kbd>D</kbd> roll, <kbd>Q</kbd> <kbd>E</kbd> turn, <kbd>Space</kbd> engine.</p>
+        <button class="linkbtn" id="resetAll" type="button">Reset all progress</button>
+      </div>
+    </aside>
+  </div>
+
+  <div class="chpanel" id="chPanel" role="dialog" aria-modal="false" aria-labelledby="chTitle" hidden>
+    <div class="chhead">
+      <h2 id="chTitle">Challenges</h2>
+      <span class="chtotal" id="chTotal"></span>
+      <span class="sp"></span>
+      <button class="btn ico sm" id="chClose" type="button" aria-label="Close challenges" title="Close (Esc)">&times;</button>
+    </div>
+    <div class="chbody">
+      <ul class="chlist" id="chList" aria-label="Challenges"></ul>
+      <div class="chdetail" id="chDetail" aria-live="polite"></div>
+    </div>
+  </div>
+</main>
+
+<section id="flightView" hidden></section>
+
+<script src="vendor/three.min.js"></script>
+<script src="core.js"></script>
+<script src="render.js"></script>
+<script src="flight.js"></script>
+<script src="sound.js"></script>
+<script src="builder.js"></script>
+</body>
+</html>
