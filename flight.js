@@ -1075,6 +1075,14 @@ window.BF = window.BF || {};
       keys: {}, touch: { sx: 0, sy: 0, yawL: 0, yawR: 0 }, inp: { pitch: 0, roll: 0, yaw: 0 },
       running: true, camMode: S && S.camMode || 0
     };
+    // test flight: still air on a ramp the player owns; pays nothing and changes no record, medal or forecast
+    if (o.test) {
+      S.real = S.state;
+      var owned = Math.max(0, Math.floor(+S.real.ramp || 0)), tr = Math.floor(+o.test.ramp);
+      if (!isFinite(tr)) tr = owned;
+      S.test = { ramp: clamp(tr, 0, owned) };
+      S.state = testState(S.real, S.test.ramp);
+    }
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('blur', onBlur);
@@ -1090,6 +1098,24 @@ window.BF = window.BF || {};
     measure();
     begin(true);
   }
+
+  var TEST_KEY = 'brickflyer.test';
+  function calmWeather() {
+    var core = C(), w = null;
+    try { if (core.makeWeather) w = core.makeWeather('clear', 1); } catch (e) { w = null; }
+    if (!w || typeof w !== 'object') w = { id: 'clear', seed: 1 };
+    w.name = 'Test room'; w.desc = 'Still air: no wind, no gusts, no rising air.';
+    w.wind = { x: 0, z: 0 }; w.gust = 0; w.lift = 0; w.rain = 0; w.fog = 0; w.night = false; w.storm = false; w.bonus = 1; w.tips = [];
+    return w;
+  }
+  function testState(real, ramp) {
+    var t = {}, k;
+    for (k in real) if (Object.prototype.hasOwnProperty.call(real, k)) t[k] = real[k];
+    t.challenge = null; t.ramp = ramp; t.weather = calmWeather();
+    return t;
+  }
+  function loadTest() { try { var v = JSON.parse(localStorage.getItem(TEST_KEY)); return v && isFinite(+v.d) ? v : null; } catch (e) { return null; } }
+  function saveTest(v) { try { localStorage.setItem(TEST_KEY, JSON.stringify(v)); } catch (e) {} }
 
   function showFail() {
     dom.fail.hidden = false;
@@ -1291,6 +1317,7 @@ window.BF = window.BF || {};
     if (!S) return;
     var on = S.state.sound === false;
     S.state.sound = on;
+    if (S.real) S.real.sound = on;   // in a test flight S.state is a copy
     snd('unlock');
     snd('setEnabled', on);
     if (on) { snd('play', 'click'); if (S.wx && (S.wx.rain > 0.05 || S.wx.storm) && S.f && S.f.state !== 'done') snd('play', 'rain', { on: true, level: Math.max(S.wx.rain, S.wx.storm ? 1 : 0) }); }
@@ -1781,7 +1808,54 @@ window.BF = window.BF || {};
   }
 
   /* ---------- result ---------- */
+  // end of a test flight: nothing is paid or recorded; the result is compared with the previous test
+  function finishTest(s) {
+    s.finished = true;
+    var f = s.f, core = C();
+    snd('engine', null, 0); snd('wind', 0); snd('play', 'rain', { on: false });
+    var d = Math.floor(Math.max(0, +f.x || 0));
+    var landed = f.crash ? 'Crash landing' : s.early ? 'Flight ended' : f.soft ? 'Smooth landing' : 'Landed';
+    dom.rTags.innerHTML = '';
+    dom.card.classList.remove('chal');
+    dom.rTitle.textContent = 'Test flight · ' + landed;
+    dom.rCh.hidden = true; dom.rLevels.hidden = true; dom.rNextM.hidden = true;
+    dom.rDist.textContent = fmt(d) + ' m';
+    el('span', 'bff-tag', dom.rTags, 'Test room');
+    if (f.soft) el('span', 'bff-tag soft', dom.rTags, 'Soft landing');
+    if (f.crash) el('span', 'bff-tag crash', dom.rTags, 'Crashed');
+    var nb = Object.keys(f.broken || {}).filter(function (k) { return f.broken[k]; }).length;
+    if (nb) el('span', 'bff-tag', dom.rTags, 'Lost ' + nb + ' piece' + (nb > 1 ? 's' : ''));
+    var drift = Math.abs(f.z || 0);
+    if (drift >= 20) el('span', 'bff-tag', dom.rTags, 'Drifted ' + fmt(drift) + ' m ' + ((f.z || 0) > 0 ? 'right' : 'left'));
+    var prev = loadTest(), rampNo = s.test.ramp + 1;
+    if (prev) {
+      var diff = d - Math.floor(+prev.d), same = (prev.ramp | 0) === s.test.ramp;
+      dom.rCoins.textContent = (diff > 0 ? '+' + fmt(diff) + ' m further' : diff < 0 ? fmt(-diff) + ' m shorter' : 'Same distance') +
+        ' than your last test (' + fmt(Math.floor(+prev.d)) + ' m' + (same ? '' : ', on ramp ' + ((prev.ramp | 0) + 1)) + ')';
+    } else dom.rCoins.textContent = 'First test. Change one thing and test again to compare.';
+    dom.rFacts.textContent = 'Top speed ' + fmt((f.topSpeed || 0) * 3.6) + ' km/h  ·  Highest ' + fmt(f.maxAlt || 0) + ' m  ·  Time ' + (f.t || 0).toFixed(1) + ' s';
+    dom.rWx.innerHTML = '';
+    el('span', 'bff-wxchip ' + wxClass(s.wx), dom.rWx, 'Test room');
+    el('span', 'bff-r-wxb', dom.rWx, 'still air · ramp ' + rampNo);
+    dom.rNext.hidden = false;
+    dom.rNext.innerHTML = '';
+    el('b', '', dom.rNext, 'Not counted: ');
+    el('span', '', dom.rNext, 'a test flight pays no coins and leaves your record, medals and forecast alone.');
+    var tip = '';
+    try { tip = core.tip(f, s.stats) || ''; } catch (e) {}
+    dom.rTip.textContent = tip;
+    dom.rTip.hidden = !tip;
+    saveTest({ d: d, ramp: s.test.ramp, top: f.topSpeed || 0, t: f.t || 0, n: s.pieces.length });
+    dom.againBtn.textContent = 'Test again';
+    hideToast();
+    dom.card.hidden = false;
+    dom.root.classList.add('bff-done');
+    s.keys = {}; s.touch.sx = s.touch.sy = s.touch.yawL = s.touch.yawR = 0;
+    try { dom.againBtn.focus({ preventScroll: true }); } catch (e) {}
+  }
+
   function finish(s) {
+    if (s.test) { finishTest(s); return; }
     s.finished = true;
     var f = s.f, core = C(), st = s.state, sum = null;
     // one function ends a flight (v5 core); an older core gets the old sequence

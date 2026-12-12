@@ -9,6 +9,7 @@ A 3D browser game: sculpt a plane from toy bricks, launch it from a ramp and fly
 - **Full 3D flying.** Pitch, roll and yaw, with an optional flight assist.
 - **Weather.** Wind, rising air, rain, storms, fog and night, with a forecast before each flight.
 - **Challenges.** 18 challenges with bronze, silver and gold medals.
+- **Test flight.** Fly in still air on a ramp you own, with nothing counted, and compare with your last test.
 - **Engines.** Eleven of them, from a free rubber-band motor to electric motors, ducted fans, ramjets and jets.
 - **Progress.** Coins buy taller ramps and stronger engines. Everything else is free.
 

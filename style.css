@@ -517,3 +517,14 @@ kbd{font:700 11px/1 var(--body);background:#fff;border:1px solid var(--line);bor
 }
 .layermode #legWeak,.layermode #legJoint,.layermode #legLoose{display:none!important}
 @media (max-width:900px){ .layermode .hint{top:44px;bottom:auto} }
+
+/* test flight: still air, nothing counted */
+.testgrp{display:inline-flex;flex-direction:column;align-items:stretch;justify-content:center;gap:2px}
+.testbtn{background:#e8f1fb;color:var(--blue);border:2px solid var(--blue);height:46px;padding:2px 10px;font-family:var(--display);font-weight:600;font-size:14px;white-space:nowrap}
+.testbtn:hover:not(:disabled){background:#d6e7fa}
+.testbtn:disabled{border-color:#b8c2cf;color:#8a94a6;background:#eef1f5}
+.testramp{display:block;order:2;line-height:1}
+.testramp[hidden]{display:none}
+.testramp select{display:block;width:100%;height:19px;font:800 11px var(--body);color:var(--ink);border:1.5px solid var(--line);border-radius:6px;padding:0 2px;background:#fff}
+.testramp:not([hidden]) + .testbtn{height:25px;font-size:13px}
+@media (max-width:900px){ .testbtn{height:40px} .testramp:not([hidden]) + .testbtn{height:22px} .testramp select{height:17px} }

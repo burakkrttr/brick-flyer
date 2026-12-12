@@ -81,6 +81,10 @@
         <button class="btn tog paintTog" id="paintTog" type="button" aria-pressed="false" title="On: drag one finger to place a row. Off: drag one finger to turn the view.">Paint</button>
         <button class="btn sm lockbtn" id="lockBtn" type="button" hidden title="Add plates over the seams so loose pieces hold (one undo step)">Lock loose pieces</button>
         <span class="status" id="status" aria-live="polite"></span>
+        <span class="testgrp" id="testGrp">
+          <label class="testramp" id="testRampLbl" for="testRamp" hidden><select id="testRamp" aria-label="Ramp for the test flight" title="Which of your ramps the test flight uses"></select></label>
+          <button class="btn testbtn" id="testBtn" type="button" title="Fly in still air: no wind, no weather, no coins, no record. Compare one change at a time.">Test flight</button>
+        </span>
         <button class="btn go" id="launch" type="button"><span class="lt">Launch</span><small class="why" id="launchWhy" hidden></small></button>
       </div>
 

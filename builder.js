@@ -2606,6 +2606,13 @@ window.BF = window.BF || {};
     else if (!chk.ok) why = chk.reasons[0] || 'Does not fit the challenge.';
     setWhy(why);
     if (el.launchLt) el.launchLt.textContent = ch ? 'Launch challenge' : 'Launch';
+    // test flight: same plane rules as a launch, but no challenge check
+    if (el.testBtn) {
+      el.testBtn.disabled = !s.canFly || !!bad || !gl || loose.length > 0;
+      el.testBtn.title = el.testBtn.disabled ? 'Cannot test yet: ' + (why || 'see the warnings')
+        : 'Fly in still air: no wind, no weather, no coins, no record. Compare one change at a time.';
+      renderTestRamps();
+    }
     el.launch.title = el.launch.disabled ? 'Cannot launch: ' + (s.canFly && !bad && !loose.length && !chk.ok ? chk.reasons.join(' ') : why)
       : ch ? 'Fly the challenge: ' + ch.name : 'Launch your plane';
     renderMode();
@@ -3814,6 +3821,42 @@ window.BF = window.BF || {};
       setStatus('The flight could not start.', true);
     }
   }
+  // ---- test flight: still air on an owned ramp, nothing counted (flight.js does the rest)
+  var testRampSel = -1;
+  function renderTestRamps() {
+    if (!el.testRamp) return;
+    var owned = Math.max(0, Math.min((C.RAMPS || []).length - 1, state.ramp | 0));
+    if (testRampSel < 0 || testRampSel > owned) testRampSel = owned;
+    if (el.testRampLbl) el.testRampLbl.hidden = owned < 1;
+    var sig = owned + ':' + testRampSel;
+    if (el.testRamp._sig === sig) return;
+    el.testRamp._sig = sig;
+    el.testRamp.textContent = '';
+    for (var i = 0; i <= owned; i++) {
+      var o = document.createElement('option');
+      o.value = String(i); o.textContent = 'Ramp ' + (i + 1) + ' · ' + fmt(C.RAMPS[i].h, 0) + ' m';
+      if (i === testRampSel) o.selected = true;
+      el.testRamp.appendChild(o);
+    }
+  }
+  function launchTest() {
+    if (gesture && gesture.kind === 'stroke') endStroke(false);
+    if (dirty.stats) { dirty.stats = false; runAnalyze(); }
+    if (!stats || !stats.canFly || unownedPlaced() || looseList(stats).length) { snd('error'); return; }
+    closeChallenges();
+    saveNow();
+    gesture = null;
+    el.hangar.hidden = true;
+    el.flight.hidden = false;
+    document.body.classList.add('flying');
+    try {
+      BF.flight.start({ container: el.flight, pieces: clone(state.pieces), state: state, save: saveNow, onExit: backToHangar, test: { ramp: testRampSel < 0 ? state.ramp | 0 : testRampSel } });
+    } catch (e) {
+      if (window.console) console.error(e);
+      backToHangar();
+      setStatus('The test flight could not start.', true);
+    }
+  }
   function backToHangar() {
     try { if (BF.flight && BF.flight.stop) BF.flight.stop(); } catch (e) {}
     el.flight.hidden = true;
@@ -3938,7 +3981,8 @@ window.BF = window.BF || {};
      'viewFront', 'viewSide', 'viewTop', 'view3dBtn', 'viewFit', 'showJoints', 'launchWhy', 'forecast', 'legLoose', 'legJoint', 'palTabs', 'palTitle',
      'medalsBtn', 'medalCount', 'guideBtn', 'soundBtn', 'modeBox', 'chPanel', 'chList', 'chDetail', 'chTotal', 'chClose', 'coach', 'coachStep',
      'coachTitle', 'coachText', 'coachBtns', 'coachSkip', 'gfxBox', 'layerStep', 'vlabels',
-     'layerMode', 'layerBack', 'layerInfo', 'axisRow', 'axisGap', 'lockBtn', 'fixBar', 'fixTxt', 'fixBtn', 'fixClose', 'qbGroup', 'qbTools', 'toolPanels', 'selbar'
+     'layerMode', 'layerBack', 'layerInfo', 'axisRow', 'axisGap', 'lockBtn', 'fixBar', 'fixTxt', 'fixBtn', 'fixClose', 'qbGroup', 'qbTools', 'toolPanels', 'selbar',
+     'testBtn', 'testRamp', 'testRampLbl'
     ].forEach(function (id) { el[id] = $(id); });
     // older page without the v6 containers: make them so tools can still register
     if (!el.qbTools) { el.qbGroup = mk('div', 'seg qb'); el.qbGroup.hidden = true; el.qbTools = mk('span', 'seg'); el.qbGroup.appendChild(el.qbTools); el.tools.parentNode.insertBefore(el.qbGroup, el.tools.nextSibling); }
@@ -4005,6 +4049,8 @@ window.BF = window.BF || {};
     if (el.fixClose) el.fixClose.addEventListener('click', function () { var f = el.fixBar._f; if (f) fixDismissed = f.id.split(':')[0]; el.fixBar.hidden = true; });
     el.flip.addEventListener('click', flip);
     el.launch.addEventListener('click', launch);
+    if (el.testBtn) el.testBtn.addEventListener('click', launchTest);
+    if (el.testRamp) el.testRamp.addEventListener('change', function () { testRampSel = +el.testRamp.value | 0; });
     el.clear.addEventListener('click', clearAll);
     el.resetAll.addEventListener('click', resetAll);
     el.assist.addEventListener('change', function () { state.assist = !!el.assist.checked; saveNow(); dirty.stats = true; schedule(); });
