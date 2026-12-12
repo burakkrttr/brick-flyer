@@ -237,3 +237,23 @@
   .bff-lv{min-width:0;padding:5px 4px}
 }
 @media (prefers-reduced-motion:reduce){ .bff-medal.big:not(.m0){animation:none} .bff-ch-fill{transition:none} }
+
+/* v7: first flight: a big, friendly key hint, and the result card's next step */
+.bff-first{position:absolute;left:50%;top:74px;transform:translateX(-50%);z-index:6;display:flex;flex-direction:column;align-items:center;gap:10px;
+  background:rgba(255,255,255,.94);border:3px solid var(--yellow,#f7c614);border-radius:18px;padding:16px 26px 18px;box-shadow:0 10px 30px rgba(24,32,46,.28);
+  pointer-events:none;text-align:center;max-width:calc(100% - 24px);transition:opacity .55s ease;animation:bff-pop .35s ease}
+.bff-first.fade{opacity:0}
+.bff-first[hidden]{display:none}
+.bff-first-t{font-family:var(--display,'Fredoka','Trebuchet MS',sans-serif);font-weight:600;font-size:26px;color:var(--ink,#18202e)}
+.bff-first-k{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 22px;font-size:18px;font-weight:700;color:var(--ink,#18202e)}
+.bff-first-k span{display:inline-flex;align-items:center;gap:6px}
+.bff-first-k span:last-child{color:var(--muted,#5b667a)}
+.bff-first-k kbd{font:800 18px var(--body,'Nunito',sans-serif);background:#fff;border:2px solid var(--ink,#18202e);border-bottom-width:4px;border-radius:7px;padding:1px 9px}
+.bff-r-beat{margin:14px 0 0;font-family:var(--display,'Fredoka','Trebuchet MS',sans-serif);font-weight:600;font-size:20px;color:var(--ink,#18202e)}
+.bff-r-beat[hidden],.bff-build[hidden],.bff-back[hidden]{display:none}
+.bff-r-btns .bff-again:not(.go){font-family:var(--display,'Fredoka','Trebuchet MS',sans-serif);font-size:17px;font-weight:600;padding:8px 18px}
+@media (max-width:640px){ .bff-first{top:18%;padding:12px 14px 14px} .bff-first-t{font-size:20px} .bff-first-k{font-size:15px;gap:6px 14px} }
+.bff-first-k span{display:inline-block}
+@media (max-width:640px){ .bff-first-k{flex-direction:column;align-items:center;gap:5px} }
+/* v7b: in the simple hangar the flight shows only what a beginner reads: distance, height, speed and the key hint */
+.bff-simple .bff-att-cv,.bff-simple .bff-drift,.bff-firstfl .bff-att{display:none}

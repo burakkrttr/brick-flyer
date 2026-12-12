@@ -9,7 +9,7 @@ window.BF = window.BF || {};
   var TYPES = ['body', 'wing', 'tail'];
   var META = {
     body: { label: 'Body', gen: 'makeBody', letter: 'b', title: 'Body: shape a whole body at once',
-      where: 'Click the plate along the centre line to put the body there. Drag to slide it.',
+      where: 'Click the plate where the body goes. Drag to slide it.',
       svg: '<path d="M1.5 6h9.5l3.5 2.5-3.5 2.5H1.5z"/><path d="M4 6V4.2M7.5 6V4.2"/>' },
     wing: { label: 'Wing', gen: 'makeWing', letter: 'w', title: 'Wing: shape both wings at once, equal around the centre line',
       where: 'Click the top of the body where the wing goes. Drag to slide it along the body.',
@@ -140,12 +140,19 @@ window.BF = window.BF || {};
     if (typeof v === 'string' && T.params && typeof T.params[v] === 'number') return T.params[v];
     return d;
   }
+  function simpleUi() { var h = document.getElementById('hangar'); return !!(h && h.classList.contains('simple')); }
   function rangeOf(T, o) {
     var lo, hi;
     if (o.key === 'x' || o.key === 'x0') { lo = bound(T, o.min, 0); hi = bound(T, o.max, GX - 1); }
     else if (o.key === 'y') { lo = bound(T, o.min, 0); hi = bound(T, o.max, GY - 1); }
     else { lo = bound(T, o.min, 0); hi = bound(T, o.max, Math.max(lo, num(o.def, lo))); }
     if (o.key === 'tip' && typeof T.params.chord === 'number') hi = Math.min(hi, T.params.chord);
+    // v7b: the simple hangar keeps its sliders where the three parts always fit together and balance
+    // (a shorter body or a wing swept further back puts the tail on top of the wing: it cannot steer and Balance it cannot fix it)
+    if (simpleUi()) {
+      if (T.type === 'body' && o.key === 'len') lo = Math.max(lo, Math.min(hi, 19));
+      if (T.type === 'wing' && o.key === 'sweep') hi = Math.min(hi, Math.max(lo, 2));
+    }
     if (hi < lo) hi = lo;
     return [lo, hi];
   }
@@ -669,8 +676,9 @@ window.BF = window.BF || {};
   }
   function renderRead(T) {
     var dl = T.el.read; dl.textContent = '';
-    function row(label, val, cls, title) {
+    function row(label, val, cls, title, key) {
       var d = mk('div', 'shp-ri' + (cls ? ' ' + cls : ''));
+      if (key) d.setAttribute('data-r', key);   // v7: the simple hangar keeps only some readouts
       var dt = mk('dt', label ? null : 'shp-sr', label || (title || '').split(':')[0]);
       d.appendChild(dt); d.appendChild(mk('dd', null, val));
       if (title) d.title = title;
@@ -680,10 +688,10 @@ window.BF = window.BF || {};
     dl.hidden = !T.placed || T.disabled;
     if (!T.placed) return;
     if (!s) { row('Plane', 'stats not ready', 'muted'); return; }
-    row('Span', s.span > 0 ? fmt(s.span, 1) + ' m' : 'no wing', s.span > 0 ? 'big' : 'muted', 'Wingspan of the whole plane: widest wing plate, tip to tip');
-    row('Lift', s.wingArea > 0 ? fmt(s.wingArea, 2) + ' m²' : 'none', s.wingArea > 0 ? '' : 'muted', 'Wing area of the whole plane: more area, more lift');
+    row('Span', s.span > 0 ? fmt(s.span, 1) + ' m' : 'no wing', s.span > 0 ? 'big' : 'muted', 'Wingspan of the whole plane: widest wing plate, tip to tip', 'span');
+    row('Lift', s.wingArea > 0 ? fmt(s.wingArea, 2) + ' m²' : 'none', s.wingArea > 0 ? '' : 'muted', 'Wing area of the whole plane: more area, more lift', 'lift');
     var b = balanceWord(s);
-    row('', b[0], b[1], 'Balance: where the balance point sits against the lift centre');
+    row('', b[0], b[1], 'Balance: where the balance point sits against the lift centre', 'bal');
     // strength: weak cells inside this shape, or a snap warning
     var weak = 0;
     if (Array.isArray(s.weak) && s.weak.length && T.list.length) {
@@ -696,13 +704,13 @@ window.BF = window.BF || {};
     var kmh = snapW && /(\d+)\s*km\/h/.exec(snapW); kmh = kmh ? +kmh[1] : null;
     if (T.snap != null && T.type !== 'body' && !T.bad.length) {
       var gr = isFinite(T.snap) ? snapGrade(T.snap, s) : 'good';
-      row('', isFinite(T.snap) ? (gr === 'good' ? 'Holds to ' : 'Snaps at ') + Math.round(T.snap * 3.6) + ' km/h' : 'Strong', gr, 'Strength: this ' + META[T.type].label.toLowerCase() + ' against this ramp\'s launch speed of ' + Math.round(rampV(s) * 3.6) + ' km/h');
+      row('', isFinite(T.snap) ? (gr === 'good' ? 'Holds to ' : 'Snaps at ') + Math.round(T.snap * 3.6) + ' km/h' : 'Strong', gr, 'Strength: this ' + META[T.type].label.toLowerCase() + ' against this ramp\'s launch speed of ' + Math.round(rampV(s) * 3.6) + ' km/h', 'str');
     }
-    else if (weak) row('', kmh ? 'Snaps above ' + kmh + ' km/h' : 'Weak: snaps at speed', kmh && kmh >= 120 ? 'warn' : 'bad', (snapW || 'These plates snap first at speed.') + (specOf(T, 'root') && !T.params.root ? ' Turn on the root layer, or shorten the span.' : ' Shorten the span or deepen the root.'));
-    else if (snapW && T.type !== 'body') row('', kmh ? 'Plane snaps above ' + kmh + ' km/h' : 'Weak spot', 'warn', snapW + ' (not in this ' + META[T.type].label.toLowerCase() + ')');
-    else row('', snapV != null ? 'Holds to ' + fmt(snapV * 3.6, 0) + ' km/h' : 'Strong', 'good', 'Strength: no weak joint in this shape');
+    else if (weak) row('', kmh ? 'Snaps above ' + kmh + ' km/h' : 'Weak: snaps at speed', kmh && kmh >= 120 ? 'warn' : 'bad', (snapW || 'These plates snap first at speed.') + (specOf(T, 'root') && !T.params.root ? ' Turn on the root layer, or shorten the span.' : ' Shorten the span or deepen the root.'), 'str');
+    else if (snapW && T.type !== 'body') row('', kmh ? 'Plane snaps above ' + kmh + ' km/h' : 'Weak spot', 'warn', snapW + ' (not in this ' + META[T.type].label.toLowerCase() + ')', 'str');
+    else row('', snapV != null ? 'Holds to ' + fmt(snapV * 3.6, 0) + ' km/h' : 'Strong', 'good', 'Strength: no weak joint in this shape', 'str');
     var loose = Array.isArray(s.loose) ? s.loose.length : 0;
-    row('Loose', loose ? String(loose) : 'none', loose ? 'bad' : 'good', loose ? plural(loose, 'piece') + ' of the plane would not be held' : 'Every piece holds');
+    row('Loose', loose ? String(loose) : 'none', loose ? 'bad' : 'good', loose ? plural(loose, 'piece') + ' of the plane would not be held' : 'Every piece holds', 'loose');
   }
 
   // ---------------------------------------------------------------- editing actions
@@ -753,6 +761,7 @@ window.BF = window.BF || {};
       if (!res || !res.ok || !attachedTo(base, g.list)) continue;
       var s = call('previewStats', g.list, T.editing || undefined);
       if (!s || s.margin == null || !isFinite(s.margin)) continue;
+      if (Array.isArray(s.loose) && s.loose.length) continue;   // v7: never a spot where part of the plane comes loose (e.g. the wing held only by the tail)
       var w = balanceWord(s)[0], score = Math.abs(s.margin - 1) + (w === 'Balanced' ? 0 : 5) + Math.abs(d) * 0.05;
       if (!best || score < best.score) best = { x: xv, score: score };
     }
@@ -862,7 +871,7 @@ window.BF = window.BF || {};
     call('sound', 'place');
     var s2 = call('getStats'), loose = s2 && Array.isArray(s2.loose) ? s2.loose.length : 0;
     call('setStatus', (was ? META[type].label + ' changed' : META[type].label + ' built') + ': ' + plural(list.length, 'piece') + ' in one step. ' +
-      (loose ? plural(loose, 'piece is', 'pieces are') + ' loose.' : 'Click it with this tool to change it.'), !!loose);
+      (loose ? plural(loose, 'piece is', 'pieces are') + ' loose.' : active === T ? 'Click it with this tool to change it.' : ''), !!loose);
     BF.shapes.lastBuilt = { g: g, type: type, n: list.length };
     newSession(T);
     schedule();
@@ -1068,7 +1077,54 @@ window.BF = window.BF || {};
     })();
   }
 
+  // ---------------------------------------------------------------- v7: a small public API for the "Build the simplest plane" guide
+  // open a tool (its panel opens and, when the plane has no such part yet, the shape appears already placed)
+  function open(type) {
+    if (!tools[type] || !api) return null;
+    if (call('activeTool') !== type) call('activateTool', type);
+    var T = tools[type];
+    if (T && active === T && !T.placed && !T.editing && !hasGroup(type)) autoPlace(T, true);
+    if (rafId) { (window.cancelAnimationFrame || clearTimeout)(rafId); rafId = 0; }
+    refresh();
+    return BF.shapes.session(type);
+  }
+  // the group id of the newest part of this type that still has pieces on the plane, or null
+  function groupOf(type) {
+    var gs = groups(), ps = pieces(), found = null;
+    Object.keys(gs).forEach(function (g) { if (gs[g] && gs[g].type === type && ps.some(function (p) { return p.g === g; })) found = g; });
+    return found;
+  }
+  // "Balance it" without the panel: slide the plane's quick-built wing to where the plane balances, as one undo step.
+  // -> { ok, moved, why }
+  function balanceWing() {
+    var T = tools.wing; if (!T || T.disabled) return { ok: false, moved: false, why: 'tool' };
+    var g = groupOf('wing'); if (!g) return { ok: false, moved: false, why: 'nowing' };
+    if (active === T && (T.placed || T.editing) && T.editing !== g) return { ok: false, moved: false, why: 'busy' };
+    var e = groups()[g], p = defaults(T), stored = e.params || {};
+    Object.keys(stored).forEach(function (k) { if (k !== 'g') p[k] = stored[k]; });
+    T.spec.forEach(function (o) { if (o.kind === 'num') p[o.key] = snapNum(T, o, p[o.key]); });
+    var keep = { params: T.params, g: T.g, editing: T.editing, placed: T.placed, armed: T.armed, handChanged: T.handChanged };
+    T.params = p; T.g = g; T.editing = g; T.placed = true; T.armed = false;
+    T.handChanged = !sameSet(pieces().filter(function (q) { return q.g === g; }), generate(T, p).list);
+    var k = xKey(T), x0 = T.params[k];
+    function restore() { T.params = keep.params; T.g = keep.g; T.editing = keep.editing; T.placed = keep.placed; T.armed = keep.armed; T.handChanged = keep.handChanged; if (active === T) schedule(); }
+    if (T.handChanged) { restore(); return { ok: false, moved: false, why: 'hand' }; }
+    balanceSlide(T);
+    if (T.params[k] === x0) { restore(); return { ok: true, moved: false, why: 'already' }; }
+    check(T);
+    if (T.err || T.bad.length || !T.list.length) { restore(); return { ok: false, moved: false, why: 'room' }; }
+    if (T.stats && Array.isArray(T.stats.loose) && T.stats.loose.length) { restore(); return { ok: false, moved: false, why: 'loose' }; }
+    var done = build(T);
+    if (active === T) schedule();
+    return { ok: !!done, moved: !!done, why: done ? '' : 'build' };
+  }
+
   BF.shapes = {
+    open: open,
+    groupOf: groupOf,
+    balanceWing: balanceWing,
+    buildButton: function () { return active && active.el ? active.el.build : null; },
+    panel: function (type) { var T = tools[type || (active && active.type)]; return T ? T.panel : null; },
     TYPES: TYPES,
     tools: tools,
     active: function () { return active ? active.type : null; },

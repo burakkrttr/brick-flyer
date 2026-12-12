@@ -29,7 +29,7 @@ kbd{font:700 11px/1 var(--body);background:#fff;border:1px solid var(--line);bor
 .btn.go:disabled{background:#b8c2cf;opacity:1}
 .btn.buy{background:var(--yellow)}
 .btn.buy:hover:not(:disabled){background:#eebb00}
-.btn.arm{background:var(--red);color:#fff}
+.btn.arm,.btn.arm:hover:not(:disabled){background:var(--red);color:#fff}
 .btn.sm{padding:4px 9px;font-size:13px}
 .btn.ico{min-width:34px;padding:6px 8px;font-size:16px}
 .btn.ico.sm{min-width:28px;padding:3px 6px;font-size:14px}
@@ -528,3 +528,140 @@ kbd{font:700 11px/1 var(--body);background:#fff;border:1px solid var(--line);bor
 .testramp select{display:block;width:100%;height:19px;font:800 11px var(--body);color:var(--ink);border:1.5px solid var(--line);border-radius:6px;padding:0 2px;background:#fff}
 .testramp:not([hidden]) + .testbtn{height:25px;font-size:13px}
 @media (max-width:900px){ .testbtn{height:40px} .testramp:not([hidden]) + .testbtn{height:22px} .testramp select{height:17px} }
+
+/* ================= v7: the first minute ================= */
+/* ---------- top bar: Simple / All tools, Guide menu ---------- */
+.uisw{display:inline-flex;background:rgba(0,0,0,.22);border-radius:999px;padding:3px;gap:2px;margin-left:6px}
+.uibtn{border:0;border-radius:999px;background:none;color:#fff;font-weight:800;font-size:13px;padding:4px 12px;line-height:1.2}
+.uibtn:hover{background:rgba(255,255,255,.18)}
+.uibtn[aria-pressed="true"]{background:#fff;color:var(--red);box-shadow:inset 0 -2px 0 rgba(0,0,0,.15)}
+.guidewrap{position:relative;display:inline-flex}
+.guidemenu{position:absolute;top:calc(100% + 6px);right:0;z-index:55;min-width:250px;display:flex;flex-direction:column;gap:2px;padding:5px;
+  background:#fff;color:var(--ink);border:2px solid var(--ink);border-radius:12px;box-shadow:0 12px 30px rgba(24,32,46,.3)}
+.guidemenu button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:left;border:0;background:none;border-radius:8px;padding:7px 10px}
+.guidemenu button:hover,.guidemenu button:focus-visible{background:var(--sel)}
+.guidemenu b{font-family:var(--display);font-weight:600;font-size:15px}
+.guidemenu small{font-size:12px;font-weight:700;color:var(--muted)}
+
+/* ---------- start screen ---------- */
+.startscr{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:16px;
+  background:rgba(207,224,240,.86);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);overflow-y:auto}
+.startcard{width:min(560px,100%);background:#fff;border:3px solid var(--ink);border-radius:20px;padding:26px 28px 18px;text-align:center;
+  box-shadow:0 18px 50px rgba(24,32,46,.3);display:flex;flex-direction:column;align-items:center;gap:14px;animation:startpop .3s ease}
+@keyframes startpop{from{transform:translateY(10px) scale(.97);opacity:0}to{transform:none;opacity:1}}
+.starttitle{font-size:34px;font-weight:700;display:flex;align-items:center;gap:12px;color:var(--red)}
+.starttitle .studs i{width:16px;height:16px}
+.startgoal{margin:0;font-family:var(--display);font-weight:600;font-size:23px;line-height:1.25;color:var(--ink);text-wrap:balance}
+.startpics{list-style:none;margin:4px 0 2px;padding:0;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;width:100%;counter-reset:st}
+.startpics li{display:flex;flex-direction:column;align-items:center;gap:4px;background:var(--soft);border-radius:14px;padding:10px 6px 8px;counter-increment:st}
+.startpics svg{width:100%;max-width:120px;height:auto;display:block}
+.startpics b{font-family:var(--display);font-weight:600;font-size:17px}
+.startpics b::before{content:counter(st) ". ";color:var(--muted)}
+.startbtns{display:flex;flex-direction:column;gap:8px;width:min(340px,100%)}
+.startbtns .btn{width:100%}
+.btn.go.startfly{font-size:22px;padding:13px 20px;border-radius:12px}
+.startbuild{font-family:var(--display);font-weight:600;font-size:17px;padding:10px 18px;border-radius:12px}
+.startskip{font-size:14px}
+@media (max-width:480px){
+  .startcard{padding:18px 14px 12px;gap:10px;border-radius:16px}
+  .starttitle{font-size:27px}
+  .startgoal{font-size:19px}
+  .startpics{gap:6px}
+  .startpics li{padding:6px 3px}
+  .startpics b{font-size:14px}
+  .btn.go.startfly{font-size:19px;padding:11px 14px}
+}
+
+/* ---------- Simple hangar: hide, regroup, enlarge ---------- */
+.simplebox,.startover,.selsimple{display:none}
+.simple .simplebox{display:block}
+.simple .startover{display:inline-block}
+.simple .hgrid{grid-template-columns:minmax(0,1fr) 250px}
+.simple .palette,.simple #medalsBtn,.simple .underbar,.simple .layerbox,.simple .vlegend,.simple .fixbar,
+.simple .mirror,.simple .axis,.simple .paintTog,.simple .tbbreak,.simple #viewFront,.simple #viewSide,.simple #viewFit,.simple #layerMode{display:none!important}
+.simple #tools .tool:not(#tool-erase){display:none}
+.simple #tool-erase kbd{display:none}
+.simple .qb{order:-1;border-left:0;padding-left:0}
+.simple .qb .lbl{display:none}
+.simple .qtool{font-family:var(--display);font-size:17px;font-weight:600;padding:8px 16px;gap:7px}
+.simple .qtool svg{width:20px;height:20px}
+.simple .side>.box:not(.simplebox):not(.designs){display:none}
+.simple .designs>h3,.simple #slots{display:none}
+.simple .designs h4{margin-top:0}
+.simple .selbar{min-height:0;align-items:center;gap:10px 16px}
+.simple .selbar .selnow,.simple .selbar .sizegrp,.simple .selbar #turnGrp,.simple .selbar .lbl kbd{display:none}
+.simple .selsimple{display:block;order:-1;margin:0;flex:1 1 220px;font-size:14px;font-weight:700;color:var(--muted)}
+.simple .selsimple b{color:var(--ink)}
+.simple .view3d.t-look{cursor:grab}
+/* Simple quick-build panels: the few sliders a beginner needs */
+.simple .shp-row[data-key="x"],.simple .shp-row[data-key="x0"],.simple .shp-row[data-key="y"]{display:none}
+.simple .shp-panel[data-shape="body"] .shp-row:not([data-key="len"]):not([data-key="nose"]){display:none}
+.simple .shp-panel[data-shape="wing"] .shp-row:not([data-key="span"]):not([data-key="sweep"]){display:none}
+.simple .shp-panel[data-shape="tail"] .shp-row:not([data-key="fin"]){display:none}
+.simple .shp-ri[data-r="lift"],.simple .shp-ri[data-r="loose"],.simple .shp-panel[data-shape="body"] .shp-read{display:none}
+/* the status box */
+.simplebox{background:linear-gradient(180deg,#eef5fd,#fff 60%)}
+.snext{border-radius:10px;padding:9px 10px;background:#fff;border:2px solid var(--blue);margin-bottom:10px}
+.snext p{margin:0;font-family:var(--display);font-weight:600;font-size:17px;line-height:1.25}
+.snext.ok{border-color:var(--green);background:#eef8f1}
+.snext.fix{border-color:#f0a020;background:#fff8e6}
+.sfix{display:flex;gap:8px;align-items:center;margin-top:7px;flex-wrap:wrap}
+.sfix[hidden]{display:none}
+.sbalbtn{background:var(--blue);color:#fff}
+.sbalbtn:hover:not(:disabled){background:#185fb3}
+.smore{border-radius:10px;padding:8px 10px;background:#fff6d6;border:2px solid var(--yellow);margin-bottom:10px;font-size:13px;font-weight:700}
+.smore p{margin:0}
+.sread{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.sr{background:#fff;border:1.5px solid var(--line);border-radius:10px;padding:5px 8px;display:flex;flex-direction:column;min-width:0}
+.sr small{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;color:var(--muted)}
+.sr b{font-family:var(--display);font-size:20px;font-weight:600;line-height:1.15}
+.sr b.good{color:var(--green)}.sr b.bad{color:var(--red)}.sr b.warn{color:#b86e00}.sr b.muted{color:var(--muted);font-size:15px}
+.sr .bal{margin:5px 0 2px;height:8px}
+.sr .bal i{height:14px;top:-3px}
+.sfc{margin:9px 0 0;font-size:13px;font-weight:800;color:var(--blue)}
+.sramp{margin-top:8px}
+.sramp[hidden]{display:none}
+@media (max-width:900px){
+  .simple .hgrid{display:flex}
+  .simple .qtool{font-size:16px;padding:9px 14px}
+  .simple .selbar{display:none}
+}
+@media (max-width:480px){
+  .uisw{margin-left:0}
+  .uibtn{padding:4px 9px;font-size:12px}
+  .simple .qtool .tl{display:inline}
+  .simple .qtool{padding:9px 11px;font-size:15px}
+  .simple .tool .tl{display:inline}
+}
+
+/* ---------- "Build the simplest plane": calm everything but the next control, and the Show me pointer ---------- */
+.qg-calm .toolbar .btn:not(.coach-hl):not(:disabled):not(.on),.qg-calm .views .btn{opacity:.5}
+.qg-calm .toolbar .btn.coach-hl{opacity:1}
+.coach.qg{width:330px;border-width:3px;padding:9px 12px 10px}
+.coach.qg .coachtitle{font-size:20px;margin-top:2px}
+.coach.qg .coachtext{font-size:14px;margin:4px 0 8px}
+.coachtip{display:block;margin-top:4px;color:var(--muted);font-size:13px}
+.coach.qg .coachbtns .btn.go{font-size:15px;padding:6px 14px}
+.coach.qg .coachbtns .btn.sm{font-size:14px;padding:6px 12px}
+.coach.qg .coachstep{font-size:12px}
+.qgpointer{position:absolute;left:0;top:0;z-index:70;width:34px;height:34px;pointer-events:none;filter:drop-shadow(0 3px 4px rgba(0,0,0,.35))}
+.qgpointer[hidden]{display:none}
+.qgpointer svg{width:34px;height:34px;display:block}
+.qgpointer i{position:absolute;left:-14px;top:-14px;width:36px;height:36px;border-radius:50%;border:3px solid var(--yellow);opacity:0}
+.qgpointer.tap i{animation:qgtap .5s ease-out}
+@keyframes qgtap{0%{opacity:1;transform:scale(.3)}100%{opacity:0;transform:scale(1.4)}}
+@media (max-width:900px){ .coach.qg{width:auto} }
+@media (max-width:900px){
+  .coach.qg{top:auto;bottom:6px;padding:6px 9px 7px}
+  .coach.qg .coachtitle{font-size:17px}
+  .coach.qg .coachtext{font-size:13px;margin:2px 0 5px}
+  .coach.qg .coachtip{display:none}
+}
+.simple .shp-chelp{display:none}
+/* v7b: on a phone the next-step sentence stays in sight at the bottom of the screen (it was below the fold) */
+@media (max-width:640px){
+  .simple .snext{position:fixed;left:8px;right:8px;bottom:8px;z-index:40;margin:0;padding:7px 10px;box-shadow:0 4px 14px rgba(24,32,46,.28)}
+  .simple .snext p{font-size:15px}
+  .simple .snext .sfix{margin-top:5px}
+  #hangar.simple{padding-bottom:84px}
+}

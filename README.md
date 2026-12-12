@@ -2,6 +2,7 @@
 
 A 3D browser game: sculpt a plane from toy bricks, launch it from a ramp and fly it as far as you can.
 
+- **Easy to start.** A start screen lets you fly the example plane with one click, a simple hangar hides the advanced tools, and a four-step guide builds your first plane with no single bricks.
 - **Build freely.** 44 kinds of bricks in many sizes and 14 colours on a 36 x 29 stud plate. Plates are a third of a brick high.
 - **Quick-build tools.** Shape a body, a wing or a tail with sliders and a live preview, then keep editing it brick by brick. Layer mode, Move and "Lock loose pieces" make placing easier.
 - **Bricks hold only through studs.** Side-by-side pieces are loose; overlap layers, or use struts and braces.

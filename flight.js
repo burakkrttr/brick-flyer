@@ -1,5 +1,6 @@
 /* Brick Flyer 3D - flight.js (Agent B)
-   BF.flight.start({container, pieces, state, save, onExit}) / BF.flight.stop()
+   BF.flight.start({container, pieces, state, save, onExit, test, first, firstHint}) / BF.flight.stop()
+   v7: first: true = a player's first flight (big key hint, result card offers "Build my own plane" -> onExit('build')); firstHint: the key hint only
    Builds its own DOM inside the container, runs fixed 1/120 s physics through BF.core.step and draws a three.js scene. */
 window.BF = window.BF || {};
 (function () {
@@ -133,6 +134,13 @@ window.BF = window.BF || {};
     dbg.hidden = !DEBUG;
     dbg.setAttribute('aria-hidden', 'true');
 
+    // v7: a big, friendly key hint for a player's first flight (fades on the first key press or after about six seconds)
+    var first = el('div', 'bff-first', stage);
+    first.hidden = true;
+    first.setAttribute('role', 'status');
+    var firstT = el('b', 'bff-first-t', first, 'Your plane flies by itself.');
+    var firstK = el('div', 'bff-first-k', first, '');
+
     var toast = el('div', 'bff-toast', stage);
     toast.setAttribute('role', 'status');
     toast.setAttribute('aria-live', 'polite');
@@ -144,12 +152,12 @@ window.BF = window.BF || {};
     var knob = el('div', 'bff-knob', stick);
     el('span', 'bff-stick-up', stick, 'nose up');
     var help = el('div', 'bff-help', pad);
-    help.innerHTML = '<kbd>W</kbd><kbd>S</kbd> pitch &middot; <kbd>A</kbd><kbd>D</kbd> roll &middot; <kbd>Q</kbd><kbd>E</kbd> yaw &middot; <kbd>Space</kbd> engine &middot; <kbd>C</kbd> camera';
+    help.innerHTML = '<kbd>W</kbd><kbd>S</kbd> nose up/down &middot; <kbd>A</kbd><kbd>D</kbd> roll &middot; <kbd>Q</kbd><kbd>E</kbd> turn &middot; <kbd>Space</kbd> engine &middot; <kbd>C</kbd> camera';
     var right = el('div', 'bff-pad-r', pad);
     var yawL = el('button', 'bff-ctl bff-yawl', right);
-    yawL.type = 'button'; yawL.setAttribute('aria-label', 'Yaw left (hold)'); yawL.innerHTML = ICON.yl + '<span>Yaw</span>';
+    yawL.type = 'button'; yawL.setAttribute('aria-label', 'Turn left (hold)'); yawL.innerHTML = ICON.yl + '<span>Turn</span>';
     var yawR = el('button', 'bff-ctl bff-yawr', right);
-    yawR.type = 'button'; yawR.setAttribute('aria-label', 'Yaw right (hold)'); yawR.innerHTML = '<span>Yaw</span>' + ICON.yr;
+    yawR.type = 'button'; yawR.setAttribute('aria-label', 'Turn right (hold)'); yawR.innerHTML = '<span>Turn</span>' + ICON.yr;
     var engBtn = el('button', 'bff-ctl bff-engbtn', right);
     engBtn.type = 'button'; engBtn.setAttribute('aria-pressed', 'true'); engBtn.innerHTML = ICON.eng + '<span>Engine</span>';
 
@@ -179,7 +187,11 @@ window.BF = window.BF || {};
     var rWx = el('div', 'bff-r-wx', inner, '');
     var rNext = el('div', 'bff-r-next', inner, '');
     var rTip = el('p', 'bff-r-tip', inner, '');
+    var rBeat = el('p', 'bff-r-beat', inner, '');   // v7: first flight only: what to do next
+    rBeat.hidden = true;
     var rBtns = el('div', 'bff-r-btns', inner);
+    var buildBtn = el('button', 'btn go bff-build', rBtns, 'Build my own plane');
+    buildBtn.type = 'button'; buildBtn.hidden = true;
     var againBtn = el('button', 'btn go bff-again', rBtns, 'Fly again');
     againBtn.type = 'button';
     var backBtn = el('button', 'btn bff-back', rBtns, 'Back to hangar');
@@ -202,7 +214,8 @@ window.BF = window.BF || {};
       rCh: rCh, rMedal: rMedal, rMedalTxt: rMedalTxt, rLevels: rLevels, rNextM: rNextM, muteBtn: muteBtn, dbg: dbg,
       chBox: chBox, chName: chName, chGoal: chGoal, chLive: chLive, chBar: chBar, chFill: chFill, chTicks: chTicks, chLegend: chLegend,
       airBox: airBox, airVal: airVal, wxChip: wxChip, windBox: windBox, windCv: windCv, windCtx: windCv.getContext('2d'), windVal: windVal,
-      againBtn: againBtn, backBtn: backBtn, fail: fail, failBack: failBack, w: 0, h: 0
+      againBtn: againBtn, backBtn: backBtn, fail: fail, failBack: failBack, w: 0, h: 0,
+      first: first, firstT: firstT, firstK: firstK, rBeat: rBeat, buildBtn: buildBtn
     };
 
     holdButton(yawL, 'yawL');
@@ -213,8 +226,9 @@ window.BF = window.BF || {};
     muteBtn.addEventListener('click', function () { toggleSound(); });
     endBtn.addEventListener('click', function () { endEarly(); });
     againBtn.addEventListener('click', function () { snd('unlock'); snd('play', 'click'); if (S) restart(); });
-    backBtn.addEventListener('click', exitToHangar);
-    failBack.addEventListener('click', exitToHangar);
+    backBtn.addEventListener('click', function () { exitToHangar(); });
+    buildBtn.addEventListener('click', function () { snd('play', 'click'); exitToHangar('build'); });
+    failBack.addEventListener('click', function () { exitToHangar(); });
     stage.addEventListener('contextmenu', function (e) { if (!e.target.closest('.bff-card')) e.preventDefault(); });
 
     if (typeof ResizeObserver !== 'undefined') {
@@ -223,10 +237,11 @@ window.BF = window.BF || {};
     }
   }
 
-  function exitToHangar() {
+  // reason (v7, optional): 'build' when the player chose "Build my own plane" on the first result card
+  function exitToHangar(reason) {
     var s = S, cb = s ? s.onExit : dom && dom.onExit;
     stop();
-    if (typeof cb === 'function') cb();
+    if (typeof cb === 'function') { if (reason) cb(reason); else cb(); }
   }
 
   function measure() {
@@ -275,6 +290,7 @@ window.BF = window.BF || {};
     }
     function end() { id = null; if (S) { S.touch.sx = 0; S.touch.sy = 0; } knob.style.transform = ''; stick.classList.remove('on'); }
     stick.addEventListener('pointerdown', function (e) {
+      hideFirstHint();
       e.preventDefault(); id = e.pointerId; stick.classList.add('on');
       try { stick.setPointerCapture(e.pointerId); } catch (er) {}
       set(e);
@@ -1073,8 +1089,12 @@ window.BF = window.BF || {};
       }),
       state: o.state || {}, save: o.save, onExit: o.onExit,
       keys: {}, touch: { sx: 0, sy: 0, yawL: 0, yawR: 0 }, inp: { pitch: 0, roll: 0, yaw: 0 },
-      running: true, camMode: S && S.camMode || 0
+      running: true, camMode: S && S.camMode || 0,
+      first: !!o.first && !o.test, firstHint: (!!o.first || !!o.firstHint) && !o.test,   // v7: a player's first flight
+      simple: !!o.simple   // v7b: the simple hangar: a calmer HUD and result tips in plain words
     };
+    dom.root.classList.toggle('bff-simple', S.simple);
+    dom.root.classList.toggle('bff-firstfl', S.firstHint);   // v7b: a first flight shows no instrument panels at all
     // test flight: still air on a ramp the player owns; pays nothing and changes no record, medal or forecast
     if (o.test) {
       S.real = S.state;
@@ -1198,6 +1218,7 @@ window.BF = window.BF || {};
     dom.wxChip.className = 'bff-wxchip ' + wxClass(s.wx);
     dom.airBox.hidden = !(s.wx.lift > 0 || s.wx.gust >= 1 || s.wx.storm);
     dom.windBox.hidden = false;
+    showFirstHint(s);
     toast(s.stats.canFly === false ? 'This design cannot fly yet.' : s.ch ? 'Go! ' + s.ch.name : isClear(s.wx) ? 'Go!' : 'Go! ' + s.wx.name + (s.wx.desc ? ': ' + s.wx.desc : ''));
     // sound: the launch click is a user gesture, so the audio can start here
     snd('unlock');
@@ -1210,8 +1231,32 @@ window.BF = window.BF || {};
     s.raf = requestAnimationFrame(frame);
   }
 
+  // v7: the first-flight key hint: touch wording on touch screens; gone after a key, a touch on the stick or about six seconds
+  function touchFirst() { try { return window.matchMedia('(hover:none),(pointer:coarse),(max-width:760px)').matches; } catch (e) { return false; } }
+  function showFirstHint(s) {
+    if (!dom || !dom.first) return;
+    clearTimeout(dom.firstTimer);
+    dom.first.classList.remove('fade');
+    if (!s.firstHint || s.stats.canFly === false) { dom.first.hidden = true; return; }
+    var touch = touchFirst();
+    dom.firstT.textContent = 'Your plane flies by itself.';
+    dom.firstK.innerHTML = touch
+      ? '<span>Stick up or down: <b>nose up and down</b></span><span>Stick sideways: <b>roll</b></span><span>Or just watch</span>'
+      : '<span><kbd>W</kbd> <kbd>S</kbd> <b>nose up and down</b></span><span><kbd>A</kbd> <kbd>D</kbd> <b>roll</b></span><span>Or just watch</span>';
+    dom.first.hidden = false;
+    dom.firstTimer = setTimeout(hideFirstHint, 6000);
+  }
+  function hideFirstHint() {
+    if (!dom || !dom.first || dom.first.hidden || dom.first.classList.contains('fade')) return;
+    clearTimeout(dom.firstTimer);
+    dom.first.classList.add('fade');
+    dom.firstTimer = setTimeout(function () { if (dom && dom.first) { dom.first.hidden = true; dom.first.classList.remove('fade'); } }, 600);
+  }
+
   function restart() {
     if (!S) return;
+    S.first = false; S.firstHint = false;   // "Fly again" is no longer the first flight
+    if (dom) dom.root.classList.remove('bff-firstfl');
     if (S.raf) cancelAnimationFrame(S.raf);
     S.keys = {}; S.touch.sx = S.touch.sy = S.touch.yawL = S.touch.yawR = 0;
     begin(false);
@@ -1232,6 +1277,7 @@ window.BF = window.BF || {};
     window.removeEventListener('resize', measure);
     if (dom) {
       clearTimeout(dom.toastT);
+      clearTimeout(dom.firstTimer); if (dom.first) { dom.first.hidden = true; dom.first.classList.remove('fade'); }
       [dom.yawL, dom.yawR, dom.stick].forEach(function (b) { b.classList.remove('on'); });
       dom.knob.style.transform = '';
     }
@@ -1245,7 +1291,7 @@ window.BF = window.BF || {};
     if (!S || !S.running || isTyping(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
     if (!dom.card.hidden || !dom.fail.hidden) return;
     var k = e.key, m = KEYMAP[k];
-    if (m) { S.keys[m] = 1; e.preventDefault(); return; }
+    if (m) { S.keys[m] = 1; e.preventDefault(); hideFirstHint(); return; }
     if (k === ' ' || k === 'Spacebar') {
       if (e.target && e.target.closest && e.target.closest('button')) return;
       e.preventDefault();
@@ -1548,7 +1594,7 @@ window.BF = window.BF || {};
       else if (ev === 'chargeout') toast('Batteries flat. Glide it home!');
       else if (ev === 'boostout') toast('Booster burnt out.');
       else if (ev === 'ramlight') { if (once(s, 'ramlight', 4)) { toast('Ramjet lit!'); snd('play', 'gust', { level: 0.5 }); } }
-      else if (ev === 'stall') { if (s.time - s.stallT > 3) { toast('Stall! Lower the nose.'); s.stallT = s.time; } }
+      else if (ev === 'stall') { if (s.time - s.stallT > 3) { toast(s.simple ? (touchFirst() ? 'Too steep! Push the stick down.' : 'Too steep! Let go of W, or press S.') : 'Stall! Lower the nose.'); s.stallT = s.time; } }
       else if (ev === 'gust') { if (once(s, 'gust', 3)) { toast('Gust!'); snd('play', 'gust', { level: clamp(s.wx.gust / 3, 0.5, 1) }); } if (!reduceMotion) s.shake = Math.max(s.shake, 0.18); }
       else if (ev === 'thermal') { if (once(s, 'thermal', 5)) toast('Rising air! Circle in it to climb.'); }
       else if (ev === 'sink') { if (once(s, 'sink', 5)) toast(s.wx.lift > 0 ? 'Sinking air. Fly on to find lift.' : 'A downdraft pushes you down.'); }
@@ -1843,10 +1889,12 @@ window.BF = window.BF || {};
     el('span', '', dom.rNext, 'a test flight pays no coins and leaves your record, medals and forecast alone.');
     var tip = '';
     try { tip = core.tip(f, s.stats) || ''; } catch (e) {}
+    if (s.simple) tip = simpleTip(s, f);
     dom.rTip.textContent = tip;
     dom.rTip.hidden = !tip;
     saveTest({ d: d, ramp: s.test.ramp, top: f.topSpeed || 0, t: f.t || 0, n: s.pieces.length });
     dom.againBtn.textContent = 'Test again';
+    dom.rBeat.hidden = true; dom.buildBtn.hidden = true; dom.backBtn.hidden = false; dom.againBtn.classList.add('go');
     hideToast();
     dom.card.hidden = false;
     dom.root.classList.add('bff-done');
@@ -1854,6 +1902,21 @@ window.BF = window.BF || {};
     try { dom.againBtn.focus({ preventScroll: true }); } catch (e) {}
   }
 
+  // v7b: the simple hangar's result tip: plain words, and only things the simple hangar can do
+  function simpleTip(s, f) {
+    var st = s.stats || {}, W = st.warnings || [], own = s.state && s.state.pieces || [];
+    function has(re) { for (var i = 0; i < W.length; i++) if (re.test(W[i])) return true; return false; }
+    var quickWing = own.some(function (p) { return p && /^w\d/.test(String(p.g || '')); });
+    if (!st.n) return '';
+    if (st.loose && st.loose.length) return 'Some pieces were not attached. In the hangar, press Lock loose pieces.';
+    if (f && f.broken && Object.keys(f.broken).some(function (k) { return f.broken[k]; })) return 'Part of the wing broke off. A shorter wing is stronger: press Wing, click your wing and move the Wingspan slider.';
+    if (has(/^Tail-heavy|^Nose-heavy/)) return 'The plane was out of balance. In the hangar, press Balance it.';
+    if (f && f.crash && (f.t || 0) < 15) return 'It crashed early. Holding a key tips the plane too far: let it fly by itself, and tap the keys only gently.';
+    if (f && Math.abs(f.z || 0) > 60) return 'It turned away to one side. Next time, tap A or D to keep the wings level.';
+    if (!quickWing) return 'Now build your own: press Body, Wing and Tail in the hangar. Long wings glide furthest.';
+    if (st.span && st.span < 12) return 'Longer wings glide further: press Wing, click your wing and move the Wingspan slider to the right.';
+    return 'To fly further: try a longer body or wing, another example plane, or save coins for a taller ramp.';
+  }
   function finish(s) {
     if (s.test) { finishTest(s); return; }
     s.finished = true;
@@ -1929,14 +1992,24 @@ window.BF = window.BF || {};
     el('span', 'bff-r-wxb', dom.rWx, chs ? 'challenge weather' : wb > 1 ? 'weather bonus ×' + fmtBonus(wb) : 'no weather bonus');
     var tip = typeof sum.tip === 'string' ? sum.tip : '';
     if (!tip && typeof sum.tip !== 'string') { try { tip = core.tip(f, s.stats) || ''; } catch (e) {} }
+    if (s.simple && !chs) tip = simpleTip(s, f);
     dom.rTip.textContent = tip;
     dom.rTip.hidden = !tip;
     dom.againBtn.textContent = chs ? 'Try again' : 'Fly again';
+    // v7: the first flight ends with one line and one big next step: build your own plane
+    var firstCard = !!s.first && !chs;
+    dom.rBeat.hidden = !firstCard;
+    if (firstCard) dom.rBeat.textContent = 'Now build your own plane and beat ' + fmt(d) + ' m.';
+    dom.buildBtn.hidden = !firstCard;
+    dom.againBtn.classList.toggle('go', !firstCard);
+    dom.backBtn.hidden = firstCard;
+    if (firstCard) { dom.rTip.hidden = true; dom.rNext.hidden = true; }   // one next step, nothing else to read
+    hideFirstHint();
     hideToast();
     dom.card.hidden = false;
     dom.root.classList.add('bff-done');
     s.keys = {}; s.touch.sx = s.touch.sy = s.touch.yawL = s.touch.yawR = 0;
-    try { dom.againBtn.focus({ preventScroll: true }); } catch (e) {}
+    try { (firstCard ? dom.buildBtn : dom.againBtn).focus({ preventScroll: true }); } catch (e) {}
   }
   // the v4 end of flight, for a core without finishFlight: coins, best, flights, next forecast
   function legacyFinish(s) {

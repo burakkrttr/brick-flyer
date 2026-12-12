@@ -222,7 +222,7 @@ window.BF = window.BF || {};
       if (raw) { rawObj = JSON.parse(raw); s = C.sanitize(JSON.parse(raw)); }
     } catch (e) { s = null; }
     // editor-only settings: keep them if a core's sanitize does not know them (yet)
-    if (s && rawObj && typeof rawObj === 'object') ['tutorial', 'tutorialStep', 'sound', 'gfx', 'groups', 'axis'].forEach(function (k) {
+    if (s && rawObj && typeof rawObj === 'object') ['tutorial', 'tutorialStep', 'sound', 'gfx', 'groups', 'axis', 'seenStart', 'ui', 'qguide', 'moreOffer'].forEach(function (k) {
       if (s[k] === undefined && rawObj[k] !== undefined) s[k] = rawObj[k];
     });
     if (!s) { try { s = C.defaultState(); } catch (e2) { s = null; } }
@@ -236,6 +236,8 @@ window.BF = window.BF || {};
     if (state.gfx !== 'low' && state.gfx !== 'high') state.gfx = 'auto';
     state.axis = state.axis === 1 ? 1 : 0;
     if (state.challenge && !challengeById(state.challenge)) state.challenge = null;
+    // v7: Simple hangar for a new player (no save, or no flights and the untouched starter); an existing save keeps every tool
+    if (state.ui !== 'simple' && state.ui !== 'full') state.ui = (!rawObj || (!(state.flights > 0) && isStarter(state.pieces))) ? 'simple' : 'full';
     ensureWeather();
   }
   // the forecast for the next flight: roll one (and save) if the saved state has none
@@ -831,9 +833,9 @@ window.BF = window.BF || {};
     var s = stats;
     updateLegend(s);
     if (!s || !s.n) return;
-    var O = gl.overlay;
+    var O = gl.overlay, sim = isSimple();
     // ---- lift surfaces by role, lift arrows, span ruler
-    if (view.showLift && s.surfaces && s.surfaces.length) {
+    if (view.showLift && !sim && s.surfaces && s.surfaces.length) {
       var byRole = {};
       s.surfaces.forEach(function (b) { (byRole[b.role] = byRole[b.role] || []).push(b); });
       Object.keys(byRole).forEach(function (role) {
@@ -861,7 +863,7 @@ window.BF = window.BF || {};
       addSpanRuler(O, s);
     }
     // ---- air drag on exposed front faces
-    if (view.showDrag && s.dragCells && s.dragCells.length) {
+    if (view.showDrag && !sim && s.dragCells && s.dragCells.length) {
       var max = 0;
       s.dragCells.forEach(function (d) { if (d.cd > max) max = d.cd; });
       if (max > 0) {
@@ -889,7 +891,7 @@ window.BF = window.BF || {};
       }
     }
     // ---- weak spots
-    if (view.showWeak && s.weak && s.weak.length) {
+    if (view.showWeak && !sim && s.weak && s.weak.length) {
       var we = [], wb = [];
       s.weak.forEach(function (w) {
         var wy0 = vy(w.y) - .04, wy1 = BS > 1 ? vy(w.y + 1) + .04 : w.y + .5;
@@ -899,9 +901,9 @@ window.BF = window.BF || {};
       var wl = segs(we, lineMat(0x8e24c4, 1)); wl.renderOrder = 8; O.add(wl);
     }
     addLooseMarks(O, s);
-    if (view.showJoints) addJoints(O, s);
+    if (view.showJoints && !sim) addJoints(O, s);
     updateLegend(s);
-    addMarkers(s);
+    if (!sim) addMarkers(s);
   }
 
   // loose pieces (stud rule): orange cells, an outline that shows through, and a "Loose" tag
@@ -1310,6 +1312,7 @@ window.BF = window.BF || {};
     if (!gl) return;
     if (gesture && (gesture.kind === 'move' || gesture.kind === 'tool')) return;
     if (!pointer.inside || customDef()) { hideHover(); return; }   // a registered tool draws its own preview
+    if (isSimple() && sel.tool !== 'erase' && !(gesture && gesture.kind === 'stroke')) { hideHover(); return; }   // v7: Simple places nothing by hand
     var tool = gesture && gesture.kind === 'stroke' ? gesture.type : (gesture && gesture.kind === 'rclick' ? 'erase' : currentTool());
     var T;
     if (gesture && gesture.kind === 'stroke' && gesture.type === 'place') T = gesture.lastT;
@@ -1366,6 +1369,19 @@ window.BF = window.BF || {};
     }
     var i = T.idx, p = state.pieces[i];
     if (!p) return;
+    if (isSimple() && tool === 'erase' && p.g) {   // v7: a whole quick-built part
+      hover.pi = i; hover.pm = -1;
+      var gb = null;
+      state.pieces.forEach(function (q) {
+        if (q.g !== p.g) return;
+        if (!gb) gb = { x: q.x, y: q.y, z: q.z, x1: q.x + q.sx, y1: q.y + q.sy, z1: q.z + q.sz };
+        else { gb.x = Math.min(gb.x, q.x); gb.y = Math.min(gb.y, q.y); gb.z = Math.min(gb.z, q.z); gb.x1 = Math.max(gb.x1, q.x + q.sx); gb.y1 = Math.max(gb.y1, q.y + q.sy); gb.z1 = Math.max(gb.z1, q.z + q.sz); }
+      });
+      setBoxHL(gl.boxHL, { x: gb.x, y: gb.y, z: gb.z, sx: gb.x1 - gb.x, sy: gb.y1 - gb.y, sz: gb.z1 - gb.z }, 0xd9291c);
+      var gt = state.groups && state.groups[p.g] ? state.groups[p.g].type : '';
+      setHint('Click to remove the ' + (gt || 'part') + '.', 'warn');
+      return;
+    }
     hover.pi = i; hover.pm = (tool === 'erase' || tool === 'paint' || tool === 'move') ? findMirrorIdx(i) : -1;
     var col = tool === 'erase' ? 0xd9291c : tool === 'pick' || tool === 'move' ? 0x1c6fd0 : (kind(p.k).colorable ? new THREE.Color(colHex(sel.c)).getHex() : 0x888888);
     setBoxHL(gl.boxHL, p, col);
@@ -1464,6 +1480,12 @@ window.BF = window.BF || {};
   function updateHintBase() {
     var touch = pointer.type === 'touch' || isNarrow();
     var t = sel.tool, cd = customDef();
+    if (isSimple()) {   // v7: plain words, no tools to learn
+      hintBase = cd ? (touch ? 'Two fingers turn the view.' : 'Right-drag turns the view. Wheel zooms.')
+        : t === 'erase' ? (touch ? 'Tap a part to remove it.' : 'Click a part to remove it.')
+        : (touch ? 'Drag to turn the view. Pinch to zoom.' : 'Drag to turn the view. Wheel zooms.');
+      setHint(); return;
+    }
     if (cd) { hintBase = cd.def.title || cd.def.label || ''; setHint(); return; }
     if (t === 'move') {
       hintBase = touch ? 'Drag a piece to move it. Tap to select it.' : 'Drag a piece to move it. Click one, then arrow keys nudge it, PgUp / PgDn lift it, Delete removes it.';
@@ -1496,6 +1518,14 @@ window.BF = window.BF || {};
   }
   function eraseIdx(i, st) {
     if (i < 0 || !state.pieces[i]) return;
+    var g0 = isSimple() ? state.pieces[i].g : null;
+    if (g0) {   // v7 Simple: a quick-built part (body, wing, tail) goes as a whole
+      var n0 = state.pieces.length;
+      state.pieces = state.pieces.filter(function (p) { return p.g !== g0; });
+      if (state.groups && state.groups[g0]) delete state.groups[g0];
+      st.changed += n0 - state.pieces.length; buildVer++;
+      return;
+    }
     var j = findMirrorIdx(i);
     var rm = [i]; if (j >= 0) rm.push(j);
     rm.sort(function (a, b) { return b - a; }).forEach(function (k) { state.pieces.splice(k, 1); });
@@ -1538,7 +1568,7 @@ window.BF = window.BF || {};
     else if (tool === 'paint' && T.type === 'piece') paintIdx(T.idx, st);
     else if (tool === 'pick' && T.type === 'piece') { pickFrom(state.pieces[T.idx]); snd('click'); return; }
     if (st.changed) snd(tool === 'erase' ? 'erase' : tool === 'paint' ? 'click' : 'place');
-    if (commit(before)) { clearMoveSel(); buildChanged(); }
+    if (commit(before)) { clearMoveSel(); buildChanged(); if (tool === 'erase' && isSimple()) simpleErased(before); }
     reportBlocked(st);
   }
   function reportBlocked(st) {
@@ -1605,7 +1635,7 @@ window.BF = window.BF || {};
     var s = gesture; if (!s || s.kind !== 'stroke') return;
     gesture = null;
     if (cancel) { restoreSnap(s.before); buildChangedLive(); dirty.hover = true; schedule(); return; }
-    if (commit(s.before)) { clearMoveSel(); buildChanged(); if (s.type === 'place') { refitIfOff(state.pieces.slice(s.before.p.length)); resetGhostOff(); } }
+    if (commit(s.before)) { clearMoveSel(); buildChanged(); if (s.type === 'place') { refitIfOff(state.pieces.slice(s.before.p.length)); resetGhostOff(); } if (s.type === 'erase' && isSimple()) simpleErased(s.before); }
     reportBlocked(s);
     dirty.hover = true; schedule();
   }
@@ -1669,6 +1699,7 @@ window.BF = window.BF || {};
       if (callTool('onPointerDown', e) === true) { gesture = { kind: 'tool', id: e.pointerId }; capture(e); return; }
       startOrbit(e); return;
     }
+    if (isSimple() && sel.tool !== 'erase') { startOrbit(e); return; }   // v7: Simple: a drag turns the view
     var tool = sel.tool, T = targetAt(e.clientX, e.clientY, tool);
     if (tool === 'move') {
       if (T && T.type === 'piece') { startMove(T, e); return; }
@@ -1713,7 +1744,7 @@ window.BF = window.BF || {};
     gesture = null;
     el.view3d.classList.remove('orbiting');
     if (g.kind === 'tool') { callTool('onPointerUp', e); dirty.hover = true; schedule(); return; }
-    if (g.kind === 'rclick' && !customDef()) {   // right-click without drag: erase the piece under the pointer
+    if (g.kind === 'rclick' && !customDef() && !isSimple()) {   // right-click without drag: erase the piece under the pointer (not in Simple)
       var T = targetAt(e.clientX, e.clientY, 'erase');
       if (T && T.type === 'piece') applyOnce('erase', T);
     }
@@ -1753,6 +1784,7 @@ window.BF = window.BF || {};
         return;
       }
       var tool = sel.tool, T = targetAt(e.clientX, e.clientY, tool);
+      if (isSimple() && tool !== 'erase') T = null;   // v7: Simple: one finger turns the view, a tap does nothing
       if (tool === 'move') {
         if (T && T.type === 'piece') { startMove(T, e); return; }
         clearMoveSel();
@@ -2261,6 +2293,7 @@ window.BF = window.BF || {};
     return null;
   }
   function renderFixBar() {
+    if (isSimple() && el.fixBar) { el.fixBar.hidden = true; return; }
     if (!el.fixBar) return;
     var f = gl ? centreIssue() : null;
     if (!f || fixDismissed === f.id.split(':')[0]) { el.fixBar.hidden = true; el.fixBar._f = null; return; }
@@ -2437,6 +2470,7 @@ window.BF = window.BF || {};
     previewReq = Array.isArray(list) && list.length ? { list: clone(list), bad: opts && Array.isArray(opts.bad) ? opts.bad.slice() : [], hide: opts && opts.hideGroup != null ? opts.hideGroup : null } : null;
     if ((previewReq ? previewReq.hide : null) !== oldHide) applyHidden();
     previewDirty = true; schedule();
+    if (isSimple() && el.sNext) renderSimple();   // v7b: the next-step sentence follows the open part's panel
   }
   function apiPick(evt) {
     var none = { type: null, cell: null, face: null, pieceIndex: -1, point: null };
@@ -2601,8 +2635,8 @@ window.BF = window.BF || {};
     if (!gl) why = '3D is off.';
     else if (!s.n) why = 'Build a plane first.';
     else if (bad) why = 'Buy the ' + kind(bad).name + ' first.';
-    else if (loose.length) why = loose.length + (loose.length === 1 ? ' loose piece' : ' loose pieces');
-    else if (!s.canFly) why = 'See the warnings.';
+    else if (loose.length) why = isSimple() ? (loose.length === 1 ? 'A piece is not attached' : loose.length + ' pieces not attached') : loose.length + (loose.length === 1 ? ' loose piece' : ' loose pieces');
+    else if (!s.canFly) why = isSimple() ? 'See the note on the right.' : 'See the warnings.';
     else if (!chk.ok) why = chk.reasons[0] || 'Does not fit the challenge.';
     setWhy(why);
     if (el.launchLt) el.launchLt.textContent = ch ? 'Launch challenge' : 'Launch';
@@ -2620,6 +2654,8 @@ window.BF = window.BF || {};
     updateLayerReadout();
     renderFixBar();
     guideTick();
+    renderSimple();
+    qgTick();
   }
   function setWhy(t) {
     if (!el.launchWhy) return;
@@ -2660,10 +2696,14 @@ window.BF = window.BF || {};
     if (cd) {
       customOrder.forEach(function (id) { customTools[id].wrap.hidden = id !== t; });
       hideHover();
+      // v7b: the simplest-plane guide gives each part its own pleasant colour (blue body, white wing, red tail) unless the player picked one
+      if (qg.on && !qg.ownColor && QG_COL[t] != null && t !== was && QG_COL[t] < C.COLORS.length) { sel.c = QG_COL[t]; renderSelection(); }
       if (t !== was || !prev) callTool('onActivate');
     }
-    el.view3d.className = 'view3d t-' + (cd ? 'custom' : t);
+    el.view3d.className = 'view3d t-' + (cd ? 'custom' : (isSimple() && t !== 'erase' ? 'look' : t));
     updateHintBase();
+    if (qg.on) { if (qg.intro && cd) { qg.intro = false; qgSave(); } renderQg(true); }
+    if (isSimple() && el.sNext) renderSimple();
     dirty.hover = true; schedule();
   }
   function selectKind(k) {
@@ -2883,7 +2923,7 @@ window.BF = window.BF || {};
       var b = btn('col-' + i, 'sw');
       b.style.background = c.hex; b.title = c.name;
       b.setAttribute('aria-label', c.name);
-      b.addEventListener('click', function () { setColor(i); });
+      b.addEventListener('click', function () { if (qg.on) qg.ownColor = true; setColor(i); });
       el.colors.appendChild(b);
     });
   }
@@ -2896,7 +2936,7 @@ window.BF = window.BF || {};
       var ic = mk('span', 'ti'); ic.innerHTML = TOOL_SVG[T.id]; ic.setAttribute('aria-hidden', 'true');
       b.setAttribute('aria-label', T.name);
       b.appendChild(ic); b.appendChild(mk('span', 'tl', T.name)); b.appendChild(mk('kbd', null, T.key));
-      b.addEventListener('click', function () { setTool(T.id); });
+      b.addEventListener('click', function () { if (isSimple() && T.id === 'erase' && sel.tool === 'erase') setTool('place'); else setTool(T.id); });
       el.tools.appendChild(b);
     });
   }
@@ -3072,7 +3112,10 @@ window.BF = window.BF || {};
   }
   function resetAll() {
     armOr(el.resetAll, 'Click again: erase coins, ramps, engines and saves', 'Reset all progress', function () {
+      var keepUi = state.ui, keepSeen = state.seenStart;
+      if (qg.on) qgEnd(null);
       state = C.defaultState();
+      state.ui = keepUi; if (keepSeen) state.seenStart = true;
       ensureWeather();
       undoStack.length = 0; redoStack.length = 0;
       saveNow();
@@ -3563,10 +3606,13 @@ window.BF = window.BF || {};
     if (i >= 0) { setSize(i); setRot(1); }
   }
   function guideOffer(fromButton) {
+    if (qg.on) qgEnd(null);
     guide.on = false; guide.mode = fromButton ? 'ask' : 'offer';
     renderCoach();
   }
   function guideStart() {
+    if (qg.on) qgEnd(null);
+    if (isSimple()) setUi('full', true);
     if (state.pieces.length) {
       edit(function () { state.pieces = []; });
       setStatus('Plate cleared for the guide. Undo brings your plane back.');
@@ -3623,6 +3669,9 @@ window.BF = window.BF || {};
   }
   function renderCoach() {
     var c = el.coach; if (!c) return;
+    if (qg.on) { renderQg(); return; }
+    c.classList.remove('qg'); c._qgKey = ''; el.coachSkip.textContent = 'Skip guide';
+    el.hangar.classList.remove('qg-calm');
     el.wrap.classList.toggle('coaching', !!guide.mode);
     if (!guide.mode) { c.hidden = true; setGuideHL([]); el.hint.style.top = el.hint.style.bottom = ''; return; }
     c.hidden = false;
@@ -3774,6 +3823,470 @@ window.BF = window.BF || {};
   }
 
 
+  // ================================================================ v7: the first minute (start screen, Simple hangar, "Build the simplest plane")
+  // ---------------------------------------------------------------- Simple / All tools (state.ui)
+  function isSimple() { return !!state && state.ui === 'simple'; }
+  function pieceKey(p) { return [p.k, p.x, p.y, p.z, p.sx, p.sy, p.sz, p.r | 0, p.u | 0, p.c | 0].join(','); }
+  function isStarter(list) {
+    var t = C.TEMPLATES && C.TEMPLATES[0] ? C.TEMPLATES[0].pieces : null;
+    if (!t || !Array.isArray(list) || list.length !== t.length) return false;
+    var a = list.map(pieceKey).sort(), b = t.map(pieceKey).sort();
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+  function applyUi() {
+    var on = isSimple();
+    el.hangar.classList.toggle('simple', on);
+    if (el.uiSimple) { el.uiSimple.setAttribute('aria-pressed', String(on)); el.uiFull.setAttribute('aria-pressed', String(!on)); }
+    if (on) {
+      if (view.layerMode) { setLayerMode(false, true); setView('3d'); }
+      if (moveSel) { flushNudge(); clearMoveSel(); }
+      if (sel.tool === 'pick' || sel.tool === 'paint' || sel.tool === 'move') setTool('place');
+      if (view.paintTouch) { view.paintTouch = false; el.paintTog.setAttribute('aria-pressed', 'false'); }
+      if (el.fixBar) el.fixBar.hidden = true;
+      if (cam.name === 'front' || cam.name === 'side') setView('3d');
+    }
+    updateHintBase();
+    dirty.overlay = dirty.hover = dirty.render = true;
+    if (gl) gl.w = gl.h = -1;
+    resize(); schedule();
+  }
+  function setUi(mode, quiet) {
+    mode = mode === 'simple' ? 'simple' : 'full';
+    if (state.ui === mode) { applyUi(); return; }
+    state.ui = mode;
+    if (mode === 'simple') {
+      if (guide.on || guide.mode) guideEnd(null);   // the brick-by-brick guide needs the brick palette
+      if (state.challenge) { state.challenge = null; closeChallenges(); renderForecast(); }
+    }
+    if (state.moreOffer === 'shown') state.moreOffer = 'done';
+    saveNow();
+    applyUi();
+    dirty.stats = true; runAnalyze(); renderMode();
+    if (!quiet) setStatus(mode === 'simple' ? 'Simple: Body, Wing and Tail build the parts for you.' : 'All tools: single bricks, engines, challenges and more.');
+  }
+
+  // ---------------------------------------------------------------- the Simple status box: one sentence, four readouts, the forecast
+  function partOf(type) { var gs = state.groups || {}; return state.pieces.some(function (p) { return p.g && gs[p.g] && gs[p.g].type === type; }); }
+  // would "Lock loose pieces" attach anything? (asked of the core, cached per build)
+  var lockMemo = { v: -1, ok: false };
+  function lockHelps() {
+    if (!canLock()) return false;
+    if (lockMemo.v === buildVer) return lockMemo.ok;
+    var ok = false;
+    try { var r = C.lockLoose(state.pieces, state); ok = !!r && (r.fixed > 0 || (r.added && r.added.length > 0)) && r.left < looseList(stats).length; } catch (e) { ok = false; }
+    lockMemo = { v: buildVer, ok: ok };
+    return ok;
+  }
+  function hasWing(s) { return !!s && s.wingArea > 0 && s.span > 1.6; }   // a body alone has a sliver of lift: that is not a wing
+  // v7b: a quick-built tailplane alone is not a wing either (Erase took the wing away: the status said "Ready")
+  function hasMainWing(s) {
+    if (!hasWing(s)) return false;
+    if (partOf('wing')) return true;
+    var gs = state.groups || {};
+    return state.pieces.some(function (p) { var t = p.g && gs[p.g] ? gs[p.g].type : ''; return (p.k === 'plate' || p.k === 'ctrl') && t !== 'tail' && t !== 'body'; });
+  }
+  function hasTailBits(s) { return !!(s && s.hasElevator) || partOf('tail') || state.pieces.some(function (p) { return p.k === 'fin' || p.k === 'rudder'; }); }
+  function heavyWord(s) {
+    if (!s || s.margin == null || !isFinite(s.margin)) return '';
+    var ws = s.warnings || [];
+    if (s.margin < 0 || ws.some(function (w) { return /tail-heavy/i.test(w); })) return 'tail';
+    if (ws.some(function (w) { return /nose-heavy/i.test(w); })) return 'nose';
+    return '';
+  }
+  // v7b: Simple: say what Erase did (the status line kept an old message before)
+  function simpleErased(before) {
+    var n = Math.max(0, ((before && before.p && before.p.length) | 0) - state.pieces.length);
+    if (n) setStatus('Removed ' + n + (n === 1 ? ' piece' : ' pieces') + '. Undo brings ' + (n === 1 ? 'it' : 'them') + ' back.');
+  }
+  var balTried = -1;   // v7b: buildVer right after "Balance it" ran: if the plane is still out of balance, say so instead of offering it again
+  var PART_WORD = { body: 'body', wing: 'wing', tail: 'tail' };
+  function simplePanelNext() {
+    var t = sel.tool; if (!PART_WORD[t] || !customDef() || !BF.shapes || !BF.shapes.session) return null;
+    var ss = null; try { ss = BF.shapes.session(t); } catch (e) { ss = null; }
+    if (!ss || ss.disabled) return null;
+    var w = PART_WORD[t];
+    if (ss.editing) return ['Change it with the sliders, then press Build changes. Cancel keeps it as it was.', ''];
+    var have = t === 'wing' ? hasMainWing(stats) : t === 'tail' ? hasTailBits(stats) : state.pieces.some(function (p) { return !NOT_BODY[p.k]; });
+    if (!ss.placed) return [partOf(t) ? 'Click your ' + w + ' to change it, or press ' + w.charAt(0).toUpperCase() + w.slice(1) + ' again to close.' : 'Click the plane where the ' + w + ' goes, then press Build.', ''];
+    if (ss.err || (ss.bad && ss.bad.length)) return ['The ' + w + ' does not fit there (red): press Cancel, or follow the red line below.', ''];
+    return [have ? 'Press Build to add a second ' + w + ', or Cancel.' : 'Press Build to add the ' + w + ', or Cancel.', ''];
+  }
+  // -> [sentence, fixer id or '']
+  function simpleNext(s) {
+    if (!gl) return ['3D does not work in this browser.', ''];
+    var pn = simplePanelNext(); if (pn) return pn;
+    if (!s || !s.n) return ['Start with a body: press Body.', ''];
+    var loose = looseList(s), bad = unownedPlaced();
+    if (bad) return ['This plane needs an engine you have not bought. Load an example, or buy it in All tools.', ''];
+    if (loose.length) {
+      var lp = (loose.length === 1 ? 'One piece is' : loose.length + ' pieces are') + ' not attached';
+      if (lockHelps()) return [lp + ': press Lock loose pieces.', 'lock'];
+      if (!state.pieces.some(function (p, i) { return !NOT_BODY[p.k] && loose.indexOf(i) < 0; })) return [lp + '. Add a body under them: press Body.', ''];
+      return [lp + ' (orange). Press Erase and click it, or press Undo.', ''];
+    }
+    if (!state.pieces.some(function (p) { return !NOT_BODY[p.k]; })) return ['Add a body: press Body.', ''];
+    if (!hasMainWing(s)) return ['Add a wing: press Wing.', ''];
+    if (!hasTailBits(s)) return ['Add a tail: press Tail.', ''];
+    if (!s.canFly) return ['It cannot fly yet: ' + (el.launchWhy.textContent || 'try Start over') + '.', ''];
+    var hv = heavyWord(s);
+    if (hv && balTried === buildVer) return ['Balance it cannot fix this plane. Press Undo, or Start over and build it with the sliders closer to where they began.', ''];
+    if (hv === 'tail') return ['The plane is tail-heavy, so it would flip over: press Balance it.', 'bal'];
+    if (hv === 'nose') return ['The plane is nose-heavy, so it would dive: press Balance it.', 'bal'];
+    if (Math.abs(+s.sideBalance || 0) >= 0.25) return ['One side is heavier, so it would roll: press Start over and build it again with the tools.', ''];
+    if (partOf('wing') && s.span > 0 && s.span < 9) return ['Ready: press Launch. Short wings land soon: press Wing, click the wing and move Wingspan to the right to fly further.', ''];
+    // v7b: after a flight or two, the next thing to try (the goal is to fly further)
+    if ((state.flights | 0) >= 2 && state.best > 0) {
+      if (partOf('wing') || partOf('body')) return ['Ready: press Launch. To beat ' + (state.best | 0) + ' m, change a part (press Wing or Body, then click that part) or try an example plane.', ''];
+      return ['Ready: press Launch. To beat ' + (state.best | 0) + ' m, try another example plane or build your own (Start over, then Body).', ''];
+    }
+    return ['Ready: press Launch.', ''];
+  }
+  function balanceIt() {
+    var r = BF.shapes && typeof BF.shapes.balanceWing === 'function' ? BF.shapes.balanceWing() : null;
+    if (r && r.moved) { setStatus('Wing moved to where the plane balances. Undo puts it back.'); refitIfOff(state.pieces); balTried = buildVer; return true; }
+    var before = state.pieces.length, n0 = undoStack.length;
+    guideBalance();
+    balTried = buildVer;
+    if (undoStack.length !== n0) { refitIfOff(state.pieces); return true; }
+    void before;
+    return false;
+  }
+  function plainWeather(w) {
+    if (!w || typeof w !== 'object') return 'Next flight: clear, no wind';
+    var W = windOf(w), nm = String(w.name || 'Clear').toLowerCase();
+    var wind = W.v < 0.5 ? 'no wind' : 'wind ' + windSpeed(W) + ' m/s ' + windFrom(W).replace(/ \(.*\)$/, '');
+    return 'Next flight: ' + nm + ', ' + wind + ((+w.bonus || 1) > 1 ? ' · more coins' : '');
+  }
+  function renderSimple() {
+    if (!el.simpleBox || !state) return;
+    var s = stats, nx = simpleNext(s);
+    el.sNext.textContent = nx[0];
+    el.sNextBox.className = 'snext' + (nx[0].indexOf('Ready') === 0 ? ' ok' : nx[1] ? ' fix' : '');
+    if (el.sFix._k !== nx[1]) {
+      el.sFix._k = nx[1]; el.sFix.textContent = '';
+      if (nx[1] === 'lock' && canLock()) { var lb = btn('sLock', 'btn sm lockbtn', 'Lock loose pieces'); lb.addEventListener('click', lockLoosePieces); el.sFix.appendChild(lb); }
+      if (nx[1] === 'bal') { var bb = btn('sBalance', 'btn sm sbalbtn', 'Balance it'); bb.addEventListener('click', function () { if (!balanceIt()) { snd('error'); } }); el.sFix.appendChild(bb); }
+    }
+    el.sFix.hidden = !el.sFix.children.length;
+    el.sSpan.textContent = s && s.span > 0 ? fmt(s.span, 1) + ' m' : 'no wing';
+    el.sMass.textContent = s && s.n ? fmt(s.mass, 1) + ' kg' : '-';
+    var hv = heavyWord(s), bar = el.sBalMark.parentNode;
+    if (!s || s.margin == null || !isFinite(s.margin) || !hasMainWing(s)) { el.sBal.textContent = s && s.n ? 'needs a wing' : '-'; el.sBal.className = 'muted'; bar.classList.add('none'); }
+    else {
+      bar.classList.remove('none');
+      el.sBal.textContent = hv === 'tail' ? 'Tail-heavy' : hv === 'nose' ? 'Nose-heavy' : 'Balanced';
+      el.sBal.className = hv === 'tail' ? 'bad' : hv === 'nose' ? 'warn' : 'good';
+      el.sBalMark.style.left = el.balMark.style.left || '50%';
+    }
+    el.sBest.textContent = (state.best | 0) + ' m';
+    el.sFc.textContent = plainWeather(state.weather);
+    // the ramp: one button, only when the player can afford the next one
+    var nr = C.RAMPS[(state.ramp | 0) + 1], afford = !!nr && state.coins >= nr.cost;
+    var rk = afford ? (state.ramp | 0) + ':' + nr.cost : '';
+    if (el.sRamp._k !== rk) {
+      el.sRamp._k = rk; el.sRamp.textContent = '';
+      if (afford) {
+        var rb = btn('sRampBuy', 'btn buy sm', 'Upgrade ramp · ' + nr.cost + ' coins');
+        rb.title = 'A taller ramp (' + fmt(nr.h, 0) + ' m): your plane starts higher and faster.';
+        rb.addEventListener('click', buyRamp);
+        el.sRamp.appendChild(rb);
+      }
+    }
+    el.sRamp.hidden = !afford;
+    el.sMore.hidden = !(isSimple() && state.moreOffer === 'shown');
+  }
+
+  // ---------------------------------------------------------------- the Guide menu (How to play / Build the simplest plane / Brick-by-brick guide)
+  function toggleGuideMenu(open) {
+    if (!el.guideMenu) return;
+    var on = open == null ? el.guideMenu.hidden : !!open;
+    el.guideMenu.hidden = !on;
+    el.guideBtn.setAttribute('aria-expanded', String(on));
+    if (on) { var f = el.guideMenu.querySelector('button'); if (f) try { f.focus({ preventScroll: true }); } catch (e) {} }
+  }
+  function startBrickGuide() {
+    if (qg.on) qgEnd(null);
+    if (isSimple()) setUi('full', true);
+    if (guide.on) { setStatus('The guide is running: see the card in the build view.'); renderCoach(); return; }
+    if (!state.pieces.length) guideStart(); else guideOffer(true);
+  }
+
+  // ---------------------------------------------------------------- start screen (state.seenStart)
+  function showStart() {
+    if (!el.startScreen) return;
+    toggleGuideMenu(false);
+    el.startScreen.hidden = false;
+    try { el.startFly.focus({ preventScroll: true }); } catch (e) {}
+  }
+  function leaveStart() {
+    if (!el.startScreen) return;
+    el.startScreen.hidden = true;
+    if (!state.seenStart) { state.seenStart = true; saveNow(); }
+  }
+  // "Fly the example plane": a normal free flight with the starter (coins and record count); the player's own plane stays on the plate
+  function flyExample() {
+    leaveStart();
+    var t = C.TEMPLATES && C.TEMPLATES[0];
+    if (!t) return;
+    if (state.challenge) { state.challenge = null; renderMode(); renderForecast(); }
+    startFlight(clone(t.pieces), {});
+  }
+
+  // ---------------------------------------------------------------- "Build the simplest plane": Body, Wing, Tail, Launch (state.qguide)
+  var QG = [
+    { id: 'body', tool: 'body', title: 'Body',
+      pre: 'Press Body.', post: 'The body is ready on the plate. Press Build.', tip: 'Try the Length slider to make it longer, if you like.' },
+    { id: 'wing', tool: 'wing', title: 'Wing',
+      pre: 'Press Wing.', post: 'The wing sits on the body, balanced. Press Build.', tip: 'The Wingspan slider makes it shorter or longer: long wings glide furthest.' },
+    { id: 'tail', tool: 'tail', title: 'Tail',
+      pre: 'Press Tail.', post: 'The tail sits at the back. Press Build.', tip: 'The tail keeps the plane steady.' },
+    { id: 'launch', title: 'Launch',
+      pre: 'Press Launch to fly your plane.', post: '', tip: 'Test flight tries it without counting.' }
+  ];
+  var QG_COL = { body: 6, wing: 10, tail: 0 };
+  var qg = { on: false, ownColor: false, step: 0, intro: false, ask: false, playing: false, hl: [], timers: [], doneT: 0, cb: null };
+  function qgSave() {
+    if (qg.on) state.qguide = { step: qg.step, intro: !!qg.intro }; else delete state.qguide;
+    saveNow();
+  }
+  // entry points: start screen, first result card, Guide menu
+  function qgOffer() {
+    leaveStart();
+    toggleGuideMenu(false);
+    if (guide.on || guide.mode) guideEnd(null);
+    if (!isSimple()) setUi('simple', true);
+    if (gesture && gesture.kind === 'stroke') endStroke(false);
+    var keep = state.pieces.length && !isStarter(state.pieces);
+    qg.on = true; qg.playing = false; qg.doneT = 0;
+    if (keep) { qg.ask = true; qg.intro = false; qg.step = 0; renderQg(); return; }
+    qgBegin();
+  }
+  function qgBegin() {
+    qg.ask = false;
+    if (customDef()) setTool('place');
+    if (state.pieces.length) {
+      edit(function () { state.pieces = []; state.groups = {}; }, 'Start over');
+      setStatus('Plate emptied. Undo brings your old plane back.');
+    }
+    setTool('place');
+    setView('3d');
+    qg.on = true; qg.step = 0; qg.intro = true; qg.ownColor = false;
+    qgSave();
+    renderQg();
+  }
+  function qgEnd(how) {
+    qgStopPlay();
+    var was = qg.on;
+    qg.on = false; qg.ask = false; qg.intro = false; qg.doneT = 0;
+    setQgHL([]);
+    el.hangar.classList.remove('qg-calm');
+    if (how === 'done') state.tutorial = 'done';
+    else if (how === 'skipped' && !state.tutorial) state.tutorial = 'skipped';
+    qgSave();
+    if (was) renderCoach();
+  }
+  // has the player really done this step?
+  function qgDone(i) {
+    var S = QG[i]; if (!S) return false;
+    if (S.tool) return partOf(S.tool) && !looseList(stats).length;
+    return false;
+  }
+  // after every edit: move on when the step is done (a part built ahead of time counts too)
+  function qgTick() {
+    if (!qg.on || qg.ask || qg.intro || qg.doneT) return;
+    // a part built in an earlier step was taken away (Undo, Erase, Start over): go back to that step
+    for (var i = 0; i < qg.step && QG[i].tool; i++) if (!partOf(QG[i].tool)) { qg.step = i; qgSave(); renderQg(); return; }
+    var S = QG[qg.step];
+    if (S.tool && qgDone(qg.step)) {
+      // the tail is the last part: make sure the plane holds together and balances before the launch step
+      qg.doneT = Date.now();
+      if (S.id === 'tail') qgFinishPlane();
+      if (customDef()) setTool('place');   // close the part's panel, so a click in the view cannot add a second one
+      renderQg();
+      var at = qg.step;
+      qgLater(function () {
+        if (!qg.on || qg.step !== at) return;
+        qg.doneT = 0;
+        var n = at + 1;
+        while (n < QG.length - 1 && qgDone(n)) n++;
+        qg.step = n; qgSave(); renderQg();
+        if (qg.cb) { var cb = qg.cb; qg.cb = null; cb(); }
+      }, qg.playing ? 350 : 900);
+      return;
+    }
+    renderQg(true);
+  }
+  // the guide's own safety net: lock anything loose and balance the plane with the tools' own logic
+  function qgFinishPlane() {
+    if (dirty.stats) { dirty.stats = false; runAnalyze(); }
+    if (looseList(stats).length && canLock()) lockLoosePieces();
+    if (dirty.stats) { dirty.stats = false; runAnalyze(); }
+    if (heavyWord(stats)) balanceIt();
+    if (dirty.stats) { dirty.stats = false; runAnalyze(); }
+  }
+  function qgLater(fn, ms) { var t = setTimeout(function () { qg.timers = qg.timers.filter(function (x) { return x !== t; }); fn(); }, ms); qg.timers.push(t); return t; }
+  function qgStopPlay() {
+    qg.timers.forEach(clearTimeout); qg.timers = [];
+    qg.playing = false; qg.cb = null;
+    if (el.qgPointer) el.qgPointer.hidden = true;
+  }
+  function qgToolBtn(type) { return $('tool-' + type); }
+  function qgBuildBtn() { return BF.shapes && BF.shapes.buildButton ? BF.shapes.buildButton() : null; }
+  function setQgHL(list) {
+    qg.hl.forEach(function (e) { e.classList.remove('coach-hl'); });
+    qg.hl = (list || []).filter(Boolean);
+    qg.hl.forEach(function (e) { e.classList.add('coach-hl'); });
+  }
+  // what to point at: the tool button, then (with its panel open) the Build button, then Launch
+  function qgTargets() {
+    var S = QG[qg.step];
+    if (!S.tool) return [el.launch];
+    if (sel.tool === S.tool) return [qgBuildBtn()];
+    return [qgToolBtn(S.tool)];
+  }
+  function renderQg(soft) {
+    if (!qg.on) { renderCoach(); return; }
+    var c = el.coach; if (!c) return;
+    // the old guide's card is the same card: the old guide is off while this one runs
+    el.wrap.classList.add('coaching');
+    c.hidden = false;
+    c.classList.add('qg');
+    c.classList.toggle('done', !!qg.doneT);
+    el.coachSkip.hidden = qg.ask;
+    el.coachSkip.textContent = 'Skip';
+    var bx = el.coachBtns, S = QG[qg.step];
+    var title, text, tip = '';
+    if (qg.ask) {
+      el.coachStep.textContent = 'Build the simplest plane';
+      title = 'Start on an empty plate?';
+      text = 'Your plane goes away for now. Undo brings it back.';
+    } else if (qg.intro) {
+      el.coachStep.textContent = 'Build the simplest plane';
+      title = 'Three parts, then fly';
+      text = 'Add a body, a wing and a tail. The game builds each part for you.';
+    } else {
+      el.coachStep.textContent = 'Step ' + (qg.step + 1) + ' of ' + QG.length + ' · ' + S.title;
+      if (qg.doneT) { title = '✓ ' + S.title + ' done'; text = 'Well done!'; }
+      else if (S.tool) {
+        var open = sel.tool === S.tool;
+        title = open ? S.post.split('. ').pop().replace(/\.$/, '') : S.pre.replace(/\.$/, '');
+        text = open ? S.post.split('. ')[0] + '.' : 'Then press Build.';
+        if (open) tip = S.tip;
+      } else {
+        title = 'Press Launch';
+        text = el.launch.disabled ? 'First: ' + (simpleNext(stats)[0]) : 'Your plane is ready. ' + S.tip;
+      }
+    }
+    var key = [qg.ask, qg.intro, qg.step, !!qg.doneT, title, text, tip, qg.playing].join('|');
+    if (soft && c._qgKey === key) { qgHighlight(); return; }
+    c._qgKey = key;
+    el.coachTitle.textContent = title;
+    el.coachText.textContent = text;
+    if (tip) { var tp = mk('span', 'coachtip', tip); el.coachText.appendChild(document.createTextNode(' ')); el.coachText.appendChild(tp); }
+    bx.textContent = '';
+    if (qg.ask) {
+      var go = btn('qgClear', 'btn go sm', 'Empty the plate');
+      go.addEventListener('click', qgBegin);
+      var no = btn('qgNo', 'btn sm', 'Not now');
+      no.addEventListener('click', function () { qgEnd(null); });
+      bx.appendChild(go); bx.appendChild(no);
+    } else if (qg.intro) {
+      var w = btn('qgWatch', 'btn go sm', 'Watch it being built');
+      w.addEventListener('click', function () { qg.intro = false; qgSave(); qgWatchAll(); });
+      var me = btn('qgSelf', 'btn sm', "I'll do it myself");
+      me.addEventListener('click', function () { qg.intro = false; qgSave(); renderQg(); });
+      bx.appendChild(w); bx.appendChild(me);
+    } else if (!qg.doneT && S.tool) {
+      var sm = btn('qgShow', 'btn sm do', qg.playing ? 'Watch…' : 'Show me');
+      sm.disabled = qg.playing;
+      sm.addEventListener('click', function () { qgShowMe(); });
+      bx.appendChild(sm);
+    }
+    qgHighlight();
+    placeHintBelowCoach();
+  }
+  function qgHighlight() {
+    var calm = qg.on && !qg.ask && !qg.intro && !qg.doneT;
+    el.hangar.classList.toggle('qg-calm', calm);
+    setQgHL(calm ? qgTargets() : []);
+  }
+  // ---- "Show me": a visible pointer moves to the button, the panel opens, the preview appears, Build is pressed (about two seconds)
+  function qgPointerTo(target, ms, then) {
+    var p = el.qgPointer; if (!p || !target) { if (then) then(); return; }
+    var r = target.getBoundingClientRect(), hr = el.hangar.getBoundingClientRect();
+    if (p.hidden) {
+      var vr = el.wrap.getBoundingClientRect();
+      p.style.transition = 'none';
+      p.style.transform = 'translate(' + Math.round(vr.left + vr.width / 2 - hr.left) + 'px,' + Math.round(vr.top + vr.height / 2 - hr.top) + 'px)';
+      p.hidden = false; void p.offsetWidth;
+    }
+    p.style.transition = 'transform ' + ms + 'ms cubic-bezier(.45,.05,.3,1)';
+    p.style.transform = 'translate(' + Math.round(r.left + r.width * 0.55 - hr.left) + 'px,' + Math.round(r.top + r.height * 0.6 - hr.top) + 'px)';
+    qgLater(function () {
+      p.classList.remove('tap'); void p.offsetWidth; p.classList.add('tap');
+      if (then) then();
+    }, ms);
+  }
+  function qgShowMe(next) {
+    if (!qg.on || qg.ask || qg.doneT) return;
+    var S = QG[qg.step]; if (!S.tool) return;
+    qgStopPlay();
+    qg.playing = true; qg.intro = false;
+    renderQg();
+    var openIt = function () {
+      if (BF.shapes && BF.shapes.open) BF.shapes.open(S.tool); else api.activateTool(S.tool);
+      renderQg();
+      qgLater(function () {
+        qgPointerTo(qgBuildBtn(), 550, function () {
+          var b = qgBuildBtn();
+          qg.cb = next || null;
+          if (b && !b.disabled) b.click();
+          else if (BF.shapes && BF.shapes.build) BF.shapes.build();
+          qgLater(function () {
+            if (el.qgPointer) el.qgPointer.hidden = true;
+            if (!next || !partOf(S.tool)) { qg.playing = false; qg.cb = null; renderQg(); }
+          }, 400);
+        });
+      }, 450);
+    };
+    if (sel.tool === S.tool) openIt();
+    else qgPointerTo(qgToolBtn(S.tool), 600, openIt);
+  }
+  // "Watch it being built": steps 1 to 3 in a row, then wait on Launch
+  function qgWatchAll() {
+    var go = function () {
+      if (!qg.on) return;
+      var S = QG[qg.step];
+      if (!S.tool) { qg.playing = false; if (el.qgPointer) el.qgPointer.hidden = true; renderQg(); return; }
+      qgShowMe(go);
+    };
+    go();
+  }
+  function startFlight(pieces, extra) {
+    var first = !(state.flights > 0);
+    if (first && (!state.weather || state.weather.id !== 'clear') && typeof C.makeWeather === 'function') {
+      try { var cw = C.makeWeather('clear', (state.weather && state.weather.seed) || 1); if (cw) { state.weather = cw; renderForecast(); } } catch (e) {}
+    }
+    var opts = { container: el.flight, pieces: pieces, state: state, save: saveNow, onExit: backToHangar, simple: isSimple() };
+    if (first) { if (isStarter(pieces) && !extra.test) opts.first = true; else opts.firstHint = true; }
+    for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) opts[k] = extra[k];
+    closeChallenges();
+    toggleGuideMenu(false);
+    saveNow();
+    gesture = null;
+    el.hangar.hidden = true;
+    el.flight.hidden = false;
+    document.body.classList.add('flying');
+    try { BF.flight.start(opts); return true; }
+    catch (e) {
+      if (window.console) console.error(e);
+      backToHangar();
+      setStatus(extra.test ? 'The test flight could not start.' : 'The flight could not start.', true);
+      return false;
+    }
+  }
+
   // ---------------------------------------------------------------- meta + refresh
   var lastCoins = null;
   function bumpCoins() { var chip = el.coins.parentNode; chip.classList.remove('bump'); void chip.offsetWidth; chip.classList.add('bump'); }
@@ -3806,20 +4319,9 @@ window.BF = window.BF || {};
     if (dirty.stats) { dirty.stats = false; runAnalyze(); }
     if (!stats || !stats.canFly || unownedPlaced() || looseList(stats).length) { snd('error'); return; }
     if (!checkChallenge(activeChallenge()).ok) { snd('error'); return; }
-    closeChallenges();
     if (guide.on) guideEvent('launch');
-    saveNow();
-    gesture = null;
-    el.hangar.hidden = true;
-    el.flight.hidden = false;
-    document.body.classList.add('flying');
-    try {
-      BF.flight.start({ container: el.flight, pieces: clone(state.pieces), state: state, save: saveNow, onExit: backToHangar });
-    } catch (e) {
-      if (window.console) console.error(e);
-      backToHangar();
-      setStatus('The flight could not start.', true);
-    }
+    if (qg.on && !qg.ask && QG[qg.step].id === 'launch') qgEnd('done');
+    startFlight(clone(state.pieces), {});
   }
   // ---- test flight: still air on an owned ramp, nothing counted (flight.js does the rest)
   var testRampSel = -1;
@@ -3843,22 +4345,14 @@ window.BF = window.BF || {};
     if (gesture && gesture.kind === 'stroke') endStroke(false);
     if (dirty.stats) { dirty.stats = false; runAnalyze(); }
     if (!stats || !stats.canFly || unownedPlaced() || looseList(stats).length) { snd('error'); return; }
-    closeChallenges();
-    saveNow();
-    gesture = null;
-    el.hangar.hidden = true;
-    el.flight.hidden = false;
-    document.body.classList.add('flying');
-    try {
-      BF.flight.start({ container: el.flight, pieces: clone(state.pieces), state: state, save: saveNow, onExit: backToHangar, test: { ramp: testRampSel < 0 ? state.ramp | 0 : testRampSel } });
-    } catch (e) {
-      if (window.console) console.error(e);
-      backToHangar();
-      setStatus('The test flight could not start.', true);
-    }
+    startFlight(clone(state.pieces), { test: { ramp: testRampSel < 0 ? state.ramp | 0 : testRampSel } });
   }
-  function backToHangar() {
+  // reason (v7): 'build' = the first result card's "Build my own plane"
+  function backToHangar(reason) {
     try { if (BF.flight && BF.flight.stop) BF.flight.stop(); } catch (e) {}
+    // v7: after the third flight in Simple, offer All tools once (one hangar visit)
+    if (state.moreOffer === 'shown') state.moreOffer = 'done';
+    else if (!state.moreOffer && isSimple() && state.flights >= 3) state.moreOffer = 'shown';
     el.flight.hidden = true;
     el.hangar.hidden = false;
     document.body.classList.remove('flying');
@@ -3869,6 +4363,8 @@ window.BF = window.BF || {};
     if (gl) { var keep = cam.name; resize(); if (keep) setView(keep, true); }
     dirty.render = true; schedule();
     try { el.launch.focus({ preventScroll: true }); } catch (e2) {}
+    saveNow();
+    if (reason === 'build') qgOffer();
   }
 
   // ---------------------------------------------------------------- keyboard
@@ -3894,6 +4390,12 @@ window.BF = window.BF || {};
       return;
     }
     if (e.altKey) return;
+    if (isSimple()) {   // v7: Simple keeps only Erase and Escape; no single bricks, layers or overlays
+      if (k === 'Escape') { if (el.guideMenu && !el.guideMenu.hidden) { toggleGuideMenu(false); return; } if (sel.tool === 'erase') setTool('place'); return; }
+      if (tag === 'INPUT') return;
+      if (low === 'e') { e.preventDefault(); setTool(sel.tool === 'erase' ? 'place' : 'erase'); }
+      return;
+    }
     var moving = sel.tool === 'move' && moveSelValid();
     if (k === 'PageUp' || k === 'PageDown') {
       e.preventDefault();
@@ -3922,6 +4424,7 @@ window.BF = window.BF || {};
     }
     if ((k === 'Delete' || k === 'Backspace') && moving) { e.preventDefault(); deleteSelected(); return; }
     if (k === 'Escape') {
+      if (el.guideMenu && !el.guideMenu.hidden) { toggleGuideMenu(false); return; }
       if (gesture && gesture.kind === 'stroke') { endStroke(true); return; }
       if (gesture && gesture.kind === 'move') { endMove(true); return; }
       if (el.chPanel && !el.chPanel.hidden) { closeChallenges(); return; }
@@ -3982,8 +4485,14 @@ window.BF = window.BF || {};
      'medalsBtn', 'medalCount', 'guideBtn', 'soundBtn', 'modeBox', 'chPanel', 'chList', 'chDetail', 'chTotal', 'chClose', 'coach', 'coachStep',
      'coachTitle', 'coachText', 'coachBtns', 'coachSkip', 'gfxBox', 'layerStep', 'vlabels',
      'layerMode', 'layerBack', 'layerInfo', 'axisRow', 'axisGap', 'lockBtn', 'fixBar', 'fixTxt', 'fixBtn', 'fixClose', 'qbGroup', 'qbTools', 'toolPanels', 'selbar',
-     'testBtn', 'testRamp', 'testRampLbl'
+     'testBtn', 'testRamp', 'testRampLbl',
+     'uiSimple', 'uiFull', 'guideMenu', 'gmHow', 'gmSimple', 'gmBricks', 'startScreen', 'startFly', 'startBuild', 'startSkip', 'startOver',
+     'simpleBox', 'sNext', 'sNextBox', 'sFix', 'sMore', 'sMoreGo', 'sMoreNo', 'sSpan', 'sMass', 'sBal', 'sBalMark', 'sBest', 'sFc', 'sRamp'
     ].forEach(function (id) { el[id] = $(id); });
+    // v7: the "Show me" pointer
+    el.qgPointer = mk('div', 'qgpointer'); el.qgPointer.hidden = true; el.qgPointer.setAttribute('aria-hidden', 'true');
+    el.qgPointer.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 2.5l15 9.2-6.6 1.5 3.9 7.3-3 1.6-3.9-7.4L4.5 19z" fill="#fff" stroke="#18202e" stroke-width="1.8" stroke-linejoin="round"/></svg><i></i>';
+    $('hangar').appendChild(el.qgPointer);
     // older page without the v6 containers: make them so tools can still register
     if (!el.qbTools) { el.qbGroup = mk('div', 'seg qb'); el.qbGroup.hidden = true; el.qbTools = mk('span', 'seg'); el.qbGroup.appendChild(el.qbTools); el.tools.parentNode.insertBefore(el.qbGroup, el.tools.nextSibling); }
     if (!el.toolPanels) { el.toolPanels = mk('div', 'toolpanels'); el.toolPanels.hidden = true; el.selbar.parentNode.appendChild(el.toolPanels); }
@@ -4085,11 +4594,46 @@ window.BF = window.BF || {};
     });
     if (el.medalsBtn) el.medalsBtn.addEventListener('click', function () { if (el.chPanel.hidden) openChallenges(); else closeChallenges(); });
     if (el.chClose) el.chClose.addEventListener('click', closeChallenges);
-    if (el.guideBtn) el.guideBtn.addEventListener('click', function () {
-      if (guide.on) { setStatus('The guide is running: see the card in the build view.'); renderCoach(); return; }
-      if (!state.pieces.length) guideStart(); else guideOffer(true);
+    // v7: the Guide button opens a small menu
+    if (el.guideBtn) el.guideBtn.addEventListener('click', function (e) { e.stopPropagation(); toggleGuideMenu(); });
+    if (el.gmHow) el.gmHow.addEventListener('click', function () { toggleGuideMenu(false); showStart(); });
+    if (el.gmSimple) el.gmSimple.addEventListener('click', function () { toggleGuideMenu(false); qgOffer(); });
+    if (el.gmBricks) el.gmBricks.addEventListener('click', function () { toggleGuideMenu(false); startBrickGuide(); });
+    document.addEventListener('pointerdown', function (e) {
+      if (el.guideMenu && !el.guideMenu.hidden && !el.guideMenu.contains(e.target) && e.target !== el.guideBtn) toggleGuideMenu(false);
     });
-    if (el.coachSkip) el.coachSkip.addEventListener('click', function () { guideEnd('skipped'); setStatus('Guide closed. The Guide button brings it back.'); });
+    if (el.guideMenu) el.guideMenu.addEventListener('keydown', function (e) {
+      var items = [].slice.call(el.guideMenu.querySelectorAll('button')), i = items.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); var n = items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]; if (n) n.focus(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); toggleGuideMenu(false); try { el.guideBtn.focus(); } catch (er) {} }
+    });
+    if (el.coachSkip) el.coachSkip.addEventListener('click', function () {
+      if (qg.on) { qgEnd('skipped'); setStatus('Guide closed. The Guide button brings it back.'); return; }
+      guideEnd('skipped'); setStatus('Guide closed. The Guide button brings it back.');
+    });
+    // v7: Simple / All tools, start screen, Start over, the All tools offer
+    if (el.uiSimple) el.uiSimple.addEventListener('click', function () { setUi('simple'); });
+    if (el.uiFull) el.uiFull.addEventListener('click', function () { setUi('full'); });
+    if (el.startFly) el.startFly.addEventListener('click', flyExample);
+    if (el.startBuild) el.startBuild.addEventListener('click', function () { leaveStart(); qgOffer(); });
+    if (el.startSkip) el.startSkip.addEventListener('click', function () { leaveStart(); setStatus(isSimple() ? 'Press Body to start a plane, or Launch to fly this one.' : ''); });
+    if (el.startScreen) el.startScreen.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); leaveStart(); return; }
+      if (e.key === 'Tab') {   // keep the focus inside the dialog
+        var f = [el.startFly, el.startBuild, el.startSkip], i = f.indexOf(document.activeElement);
+        e.preventDefault(); f[(i + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
+      }
+    });
+    if (el.startOver) el.startOver.addEventListener('click', function () {
+      if (!state.pieces.length) { setStatus('The plate is already empty: press Body.'); return; }
+      armOr(el.startOver, 'Click again to clear', 'Start over', function () {
+        if (customDef()) setTool('place');
+        edit(function () { state.pieces = []; state.groups = {}; }, 'Start over');
+        setStatus('The plate is empty. Undo brings your plane back.');
+      });
+    });
+    if (el.sMoreGo) el.sMoreGo.addEventListener('click', function () { state.moreOffer = 'done'; setUi('full'); });
+    if (el.sMoreNo) el.sMoreNo.addEventListener('click', function () { state.moreOffer = 'done'; saveNow(); renderSimple(); });
     [['shiftF', 1, 0, 0], ['shiftB', -1, 0, 0], ['shiftL', 0, 0, -1], ['shiftR', 0, 0, 1], ['shiftU', 0, 1, 0], ['shiftD', 0, -1, 0]].forEach(function (s) {
       $(s[0]).addEventListener('click', function () { var n = s[2] ? stepLayers() : 1; shift(s[1], s[2] * n, s[3]); });
     });
@@ -4100,16 +4644,24 @@ window.BF = window.BF || {};
 
     setLayer(0);
     setBrickStep(false);
+    applyUi();
     refreshAll();
     updateHintBase();
-    // guided first build: resume a guide left in the middle (reload), or offer it once to a new player
-    if (typeof state.tutorialStep === 'number' && isFinite(state.tutorialStep)) guideGo(state.tutorialStep | 0);
-    else if (!(state.flights > 0) && !state.tutorial) guideOffer(false);
+    // guided builds: resume one left in the middle (reload). v7: the brick-by-brick guide is no longer offered by itself
+    var qs = state.qguide;
+    if (qs && typeof qs === 'object' && isFinite(+qs.step)) {
+      qg.on = true; qg.step = clamp(+qs.step | 0, 0, QG.length - 1); qg.intro = !!qs.intro && qg.step === 0;
+      if (!isSimple()) { state.ui = 'simple'; applyUi(); }
+      renderQg();
+    } else if (typeof state.tutorialStep === 'number' && isFinite(state.tutorialStep)) guideGo(state.tutorialStep | 0);
+    // v7: the start screen on a first visit
+    if (!(state.flights > 0) && !state.seenStart && !qg.on) showStart();
     frame(performance.now());
     // v6: other modules (shapes.js) that waited for the hangar
     uiReady = true;
     var q = readyCbs; readyCbs = [];
     q.forEach(function (cb) { try { cb(); } catch (e) { if (window.console) console.error(e); } });
+    if (qg.on) renderQg();   // v7: the quick-build buttons exist now: point at them
   }
 
   // screen position of a point in grid units: x, z cells and y LAYERS (for tests and tooltips)

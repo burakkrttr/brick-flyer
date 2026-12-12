@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Brick Flyer</title>
-<meta name="claude:search" content="Brick Flyer is a 3D browser game where you build your own plane from toy bricks and thin wing plates in a 3D hangar you can spin around. Pieces hold only through their studs, so wings are built from overlapping plate layers. Fly in full 3D through wind, rising air, rain, fog and night, win medals in challenges, and earn coins for taller ramps and stronger engines. A step-by-step guide helps with the first plane.">
+<meta name="claude:search" content="Brick Flyer is a 3D browser game where you build your own plane from toy bricks and thin wing plates in a 3D hangar you can spin around. Pieces hold only through their studs, so wings are built from overlapping plate layers. Fly in full 3D through wind, rising air, rain, fog and night, win medals in challenges, and earn coins for taller ramps and stronger engines. A start screen lets a new player fly first, and a simple hangar builds a first plane from a body, a wing and a tail in four steps.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;700;800&display=swap" rel="stylesheet">
@@ -17,8 +17,19 @@
 <main id="hangar">
   <header class="top">
     <h1><span class="studs" aria-hidden="true"><i></i><i></i></span>Brick Flyer</h1>
+    <span class="uisw" role="group" aria-label="Hangar">
+      <button class="uibtn" id="uiSimple" type="button" aria-pressed="false" title="Only what you need: Body, Wing, Tail and Launch">Simple</button>
+      <button class="uibtn" id="uiFull" type="button" aria-pressed="true" title="Every tool: single bricks, engines, challenges, layers and more">All tools</button>
+    </span>
     <span class="sp"></span>
-    <button class="tbtn" id="guideBtn" type="button" title="A step-by-step guide to your first plane">Guide</button>
+    <span class="guidewrap">
+      <button class="tbtn" id="guideBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="guideMenu" title="How to play, and guides to build a plane">Guide</button>
+      <span class="guidemenu" id="guideMenu" role="menu" aria-label="Guide" hidden>
+        <button type="button" role="menuitem" id="gmHow"><b>How to play</b><small>The goal in one screen</small></button>
+        <button type="button" role="menuitem" id="gmSimple"><b>Build the simplest plane</b><small>4 steps, no bricks by hand</small></button>
+        <button type="button" role="menuitem" id="gmBricks"><b>Brick-by-brick guide</b><small>9 steps with single bricks</small></button>
+      </span>
+    </span>
     <button class="chip medals" id="medalsBtn" type="button" aria-haspopup="dialog" aria-controls="chPanel"><span class="medal m3" aria-hidden="true"></span><small>Medals</small><span class="num" id="medalCount">0</span></button>
     <div class="chip"><small>Best</small><span class="num" id="best">0 m</span></div>
     <div class="chip coins"><small>Coins</small><span class="num" id="coins">0</span></div>
@@ -79,6 +90,7 @@
           <button class="btn sm axbtn" id="axisGap" type="button" aria-pressed="false" title="Middle between two rows: for a body 2 or 4 studs wide">Between two rows</button>
         </span>
         <button class="btn tog paintTog" id="paintTog" type="button" aria-pressed="false" title="On: drag one finger to place a row. Off: drag one finger to turn the view.">Paint</button>
+        <button class="btn sm startover" id="startOver" type="button" title="Clear the plate and start a new plane (Undo brings it back)">Start over</button>
         <button class="btn sm lockbtn" id="lockBtn" type="button" hidden title="Add plates over the seams so loose pieces hold (one undo step)">Lock loose pieces</button>
         <span class="status" id="status" aria-live="polite"></span>
         <span class="testgrp" id="testGrp">
@@ -168,11 +180,27 @@
         <div class="selgrp" id="turnGrp"><span class="lbl">Turn <kbd>R</kbd></span><div class="turns" id="turns"></div><span class="noturn" id="noTurn" hidden>Does not turn</span>
           <button class="btn sm tog" id="flip" type="button" aria-pressed="false" title="Upside down (F)">Upside down <kbd>F</kbd></button></div>
         <div class="selgrp"><span class="lbl">Colour <kbd>C</kbd> <span id="colName"></span></span><div class="colors" id="colors"></div></div>
+        <p class="selsimple">Pick a colour, then press <b>Body</b>, <b>Wing</b> or <b>Tail</b>. Each part is built for you.</p>
       </div>
       <div class="toolpanels" id="toolPanels" hidden></div>
     </section>
 
     <aside class="col side" aria-label="Plane stats and shop">
+      <div class="box simplebox" id="simpleBox" aria-live="polite">
+        <div class="snext" id="sNextBox"><p id="sNext"></p><div class="sfix" id="sFix"></div></div>
+        <div class="smore" id="sMore" hidden>
+          <p>Ready for more? All tools lets you place single bricks, add engines and try challenges.</p>
+          <div class="sfix"><button class="btn sm" id="sMoreGo" type="button">All tools</button><button class="linkbtn" id="sMoreNo" type="button">Not now</button></div>
+        </div>
+        <div class="sread">
+          <div class="sr"><small>Wingspan</small><b class="num" id="sSpan">-</b></div>
+          <div class="sr"><small>Weight</small><b class="num" id="sMass">-</b></div>
+          <div class="sr sbal"><small>Balance</small><b id="sBal">-</b><div class="bal" aria-hidden="true"><i id="sBalMark"></i></div></div>
+          <div class="sr"><small>Best flight</small><b class="num" id="sBest">0 m</b></div>
+        </div>
+        <p class="sfc" id="sFc"></p>
+        <div class="sramp" id="sRamp"></div>
+      </div>
       <div class="box mode" id="modeBox" aria-live="polite" hidden></div>
       <div class="box fc" id="forecast" aria-live="polite" hidden></div>
       <div class="box">
@@ -196,7 +224,7 @@
         <h3>Engines</h3>
         <div id="engineShop"></div>
       </div>
-      <div class="box">
+      <div class="box designs">
         <h3>Saved designs</h3>
         <div id="slots"></div>
         <h4>Example planes</h4>
@@ -232,6 +260,35 @@
         <button class="linkbtn" id="resetAll" type="button">Reset all progress</button>
       </div>
     </aside>
+  </div>
+
+  <div class="startscr" id="startScreen" role="dialog" aria-modal="true" aria-labelledby="startTitle" aria-describedby="startGoal" hidden>
+    <div class="startcard">
+      <h2 class="starttitle" id="startTitle"><span class="studs" aria-hidden="true"><i></i><i></i></span>Brick Flyer</h2>
+      <p class="startgoal" id="startGoal">Build a plane from bricks. Fly it as far as you can.</p>
+      <ol class="startpics">
+        <li><svg viewBox="0 0 96 64" aria-hidden="true"><g stroke="#18202e" stroke-width="2" stroke-linejoin="round">
+            <rect x="14" y="36" width="68" height="16" rx="2" fill="#d9291c"/><rect x="20" y="31" width="9" height="5" fill="#d9291c"/><rect x="36" y="31" width="9" height="5" fill="#d9291c"/><rect x="52" y="31" width="9" height="5" fill="#d9291c"/><rect x="68" y="31" width="9" height="5" fill="#d9291c"/>
+            <rect x="30" y="10" width="36" height="12" rx="2" fill="#1c6fd0"/><rect x="35" y="5" width="9" height="5" fill="#1c6fd0"/><rect x="52" y="5" width="9" height="5" fill="#1c6fd0"/></g>
+            <path d="M48 24v6M44 27l4 4 4-4" fill="none" stroke="#18202e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <b>Build</b></li>
+        <li><svg viewBox="0 0 96 64" aria-hidden="true"><path d="M6 58h84" stroke="#2f9e4d" stroke-width="4" stroke-linecap="round"/>
+            <path d="M10 56V36h34L58 56z" fill="#f7c614" stroke="#18202e" stroke-width="2" stroke-linejoin="round"/>
+            <g transform="translate(58 20) rotate(-18)"><path d="M0 8h28l6 4-6 4H0z" fill="#d9291c" stroke="#18202e" stroke-width="2" stroke-linejoin="round"/><path d="M12 12l-6 14h8l8-14z" fill="#1c6fd0" stroke="#18202e" stroke-width="2" stroke-linejoin="round"/></g>
+            <path d="M46 34c6-6 10-10 14-12" fill="none" stroke="#18202e" stroke-width="2" stroke-dasharray="3 4" stroke-linecap="round"/></svg>
+          <b>Launch</b></li>
+        <li><svg viewBox="0 0 96 64" aria-hidden="true"><path d="M4 58h88" stroke="#2f9e4d" stroke-width="4" stroke-linecap="round"/>
+            <path d="M6 30C30 18 52 22 74 44" fill="none" stroke="#5b667a" stroke-width="2" stroke-dasharray="3 5" stroke-linecap="round"/>
+            <g transform="translate(26 12) rotate(6)"><path d="M0 8h24l6 4-6 4H0z" fill="#d9291c" stroke="#18202e" stroke-width="2" stroke-linejoin="round"/><path d="M10 12l-5 12h7l7-12z" fill="#1c6fd0" stroke="#18202e" stroke-width="2" stroke-linejoin="round"/></g>
+            <path d="M82 58V30" stroke="#18202e" stroke-width="2.4"/><path d="M82 30h12l-4 5 4 5H82z" fill="#f7c614" stroke="#18202e" stroke-width="2" stroke-linejoin="round"/></svg>
+          <b>Fly far</b></li>
+      </ol>
+      <div class="startbtns">
+        <button class="btn go startfly" id="startFly" type="button">Fly the example plane</button>
+        <button class="btn startbuild" id="startBuild" type="button">Build my own plane</button>
+      </div>
+      <button class="linkbtn startskip" id="startSkip" type="button">Skip</button>
+    </div>
   </div>
 
   <div class="chpanel" id="chPanel" role="dialog" aria-modal="false" aria-labelledby="chTitle" hidden>
