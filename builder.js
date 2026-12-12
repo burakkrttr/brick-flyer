@@ -2581,10 +2581,15 @@ window.BF = window.BF || {};
       el.balNow.style.color = 'var(--muted)';
     } else {
       bal.classList.remove('none');
-      var pct = clamp((s.margin + 3) / 9 * 100, 2, 98);
+      // one continuous scale, so equal changes move the marker by about the same amount and it never jumps;
+      // where "tail-heavy" or "nose-heavy" begins depends on the plane, so the colour borders move to stay true
       if (s.margin < 0) tailW = true;
-      if (tailW) pct = Math.min(pct, 28); else if (noseW) pct = Math.max(pct, 75); else pct = clamp(pct, 34, 69);
-      el.balMark.style.left = pct + '%';
+      var pct = balPct(s.margin), b1 = 31, b2 = 72;
+      if (tailW) { if (pct > b1 - 1.5) b1 = Math.min(pct + 1.5, 96); if (b2 < b1) b2 = b1; }
+      else if (noseW) { if (pct < b2 + 1.5) b2 = Math.max(pct - 1.5, 4); if (b1 > b2) b1 = b2; }
+      else { if (pct < b1 + 1.5) b1 = Math.max(pct - 1.5, 2); if (pct > b2 - 1.5) b2 = Math.min(pct + 1.5, 98); }
+      el.balMark.style.left = pct.toFixed(1) + '%';
+      bal.style.setProperty('--b1', b1.toFixed(1) + '%'); bal.style.setProperty('--b2', b2.toFixed(1) + '%');
       var txt, col;
       if (tailW) { txt = 'Tail-heavy: it will flip. Move the wing back or add weight at the nose.'; col = 'var(--red)'; }
       else if (noseW) { txt = 'Nose-heavy: it will dive. Move the wing forward.'; col = '#b86e00'; }
@@ -3978,6 +3983,8 @@ window.BF = window.BF || {};
       el.sBal.textContent = hv === 'tail' ? 'Tail-heavy' : hv === 'nose' ? 'Nose-heavy' : 'Balanced';
       el.sBal.className = hv === 'tail' ? 'bad' : hv === 'nose' ? 'warn' : 'good';
       el.sBalMark.style.left = el.balMark.style.left || '50%';
+      var mainBar = el.balMark.parentNode;
+      bar.style.setProperty('--b1', mainBar.style.getPropertyValue('--b1') || '31%'); bar.style.setProperty('--b2', mainBar.style.getPropertyValue('--b2') || '72%');
     }
     el.sBest.textContent = (state.best | 0) + ' m';
     el.sFc.textContent = plainWeather(state.weather);
@@ -4340,6 +4347,12 @@ window.BF = window.BF || {};
       if (i === testRampSel) o.selected = true;
       el.testRamp.appendChild(o);
     }
+  }
+  // balance margin (studs; 0 = balance point under the lift centre) -> marker position in percent, continuous and monotonic
+  function balPct(m) {
+    if (m <= 0) return clamp(31 + m / 3 * 29, 2, 31);
+    if (m <= 3.5) return 31 + m / 3.5 * 41;
+    return clamp(72 + (m - 3.5) / 2.5 * 26, 72, 98);
   }
   function launchTest() {
     if (gesture && gesture.kind === 'stroke') endStroke(false);

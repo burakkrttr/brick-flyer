@@ -118,7 +118,7 @@ kbd{font:700 11px/1 var(--body);background:#fff;border:1px solid var(--line);bor
 .stats{display:grid;grid-template-columns:1fr auto;gap:2px 10px;font-weight:700;margin:0}
 .stats dt{color:var(--muted)}
 .stats dd{margin:0;text-align:right}
-.bal{height:10px;border-radius:5px;background:linear-gradient(90deg,#e0554a 0 31%,#58b56f 31% 72%,#e0a33a 72%);position:relative;margin:8px 0 3px}
+.bal{height:10px;border-radius:5px;background:linear-gradient(90deg,#e0554a 0 var(--b1,31%),#58b56f var(--b1,31%) var(--b2,72%),#e0a33a var(--b2,72%));position:relative;margin:8px 0 3px}
 .bal i{position:absolute;top:-4px;width:6px;height:18px;border-radius:3px;background:var(--ink);transform:translateX(-3px);left:50%;transition:left .2s}
 .bal.none{background:#d5dbe4}
 .bal.none i{display:none}
