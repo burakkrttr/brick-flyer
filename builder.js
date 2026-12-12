@@ -13,7 +13,8 @@ window.BF = window.BF || {};
     { id: 'place', name: 'Place', key: 'B', n: '1' },
     { id: 'erase', name: 'Erase', key: 'E', n: '2' },
     { id: 'pick',  name: 'Pick',  key: 'I', n: '3' },
-    { id: 'paint', name: 'Colour', key: 'P', n: '4' }
+    { id: 'paint', name: 'Colour', key: 'P', n: '4' },
+    { id: 'move',  name: 'Move',  key: 'M', n: '5' }
   ];
   var TOOL_SVG = (function () {
     var o = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">';
@@ -21,7 +22,8 @@ window.BF = window.BF || {};
       place: o + '<rect x="1.5" y="6" width="13" height="7.5" rx="1"/><rect x="3.5" y="3" width="3" height="3"/><rect x="9.5" y="3" width="3" height="3"/></svg>',
       erase: o + '<path d="M9.5 2.5l4 4-7 7H3.5l-1.5-1.5z"/><path d="M6 6l4 4M8 13.5h6"/></svg>',
       pick:  o + '<path d="M10.5 2.5l3 3-1.5 1.5-3-3z"/><path d="M9.5 5.5L3 12v1.5h1.5L11 7"/></svg>',
-      paint: o + '<path d="M3 13.5c2 0 3-1 3-2.5a1.7 1.7 0 0 0-3.2-.8C2.3 11.3 2.5 13 1.5 13.5z"/><path d="M5.5 9.5L13 2l1 1-7.5 7.5"/></svg>'
+      paint: o + '<path d="M3 13.5c2 0 3-1 3-2.5a1.7 1.7 0 0 0-3.2-.8C2.3 11.3 2.5 13 1.5 13.5z"/><path d="M5.5 9.5L13 2l1 1-7.5 7.5"/></svg>',
+      move:  o + '<path d="M8 1.5v13M1.5 8h13"/><path d="M6 3.5l2-2 2 2M6 12.5l2 2 2-2M3.5 6l-2 2 2 2M12.5 6l2 2-2 2"/></svg>'
     };
   })();
   var TURN_NAMES = ['Nose', 'Right', 'Tail', 'Left'];
@@ -53,7 +55,16 @@ window.BF = window.BF || {};
   var state = null, stats = null;
   var undoStack = [], redoStack = [];
   var sel = { tool: 'place', k: 'brick', r: 0, u: 0, c: 0, sizeIdx: {}, rk: {}, uk: {} };
-  var view = { showLift: false, showDrag: false, showWeak: true, showJoints: false, layer: 0, paintTouch: false, tab: null };
+  var view = { showLift: false, showDrag: false, showWeak: true, showJoints: false, layer: 0, paintTouch: false, tab: null, layerMode: false };
+  // v6: tools registered through BF.ui.api (Quick build), move selection, ghost nudge, preview, change listeners
+  var customTools = {}, customOrder = [];
+  var readyCbs = [], changeCbs = [], uiReady = false, inChange = false;
+  var ghostOff = { x: 0, z: 0 };
+  var moveSel = null;             // { i, j, p, q }: selected piece (Move tool) and its mirror twin (j = -1 when none); p/q copies to notice outside changes
+  var nudge = null;               // { before, timer }: an open burst of nudges (one undo step)
+  var previewReq = null, previewDirty = false;
+  var flash = null;               // { boxes, t0 }: brief highlight of plates added by "Lock loose pieces"
+  var fixDismissed = '';
   var dirty = { stats: true, plane: true, overlay: true, hover: true, render: true, guides: true };
   var buildVer = 1, planeVer = 0;
   var occ = null, occVer = 0;
@@ -63,7 +74,8 @@ window.BF = window.BF || {};
 
   // 3D
   var gl = null;                  // { renderer, scene, camera, ... } or null when WebGL is missing
-  var cam = { yaw: 0.7, pitch: 0.5, dist: 60, tx: 18, ty: 2, tz: 14.5, anim: null, name: '3d' };
+  var cam = { yaw: 0.7, pitch: 0.5, dist: 60, tx: 18, ty: 2, tz: 14.5, fov: 34, anim: null, name: '3d' };
+  var FOV = 34, FOV_LAYER = 11;   // layer mode looks straight down through a narrow lens: almost flat, so every cell is where it looks
   var hover = null;               // { T (target), g (ghost piece), gm (mirror ghost), ok, okm, pi (piece index), pm (mirror index) }
   var pointer = { x: 0, y: 0, inside: false, type: 'mouse' };
   var gesture = null;
@@ -210,7 +222,7 @@ window.BF = window.BF || {};
       if (raw) { rawObj = JSON.parse(raw); s = C.sanitize(JSON.parse(raw)); }
     } catch (e) { s = null; }
     // editor-only settings: keep them if a core's sanitize does not know them (yet)
-    if (s && rawObj && typeof rawObj === 'object') ['tutorial', 'tutorialStep', 'sound', 'gfx'].forEach(function (k) {
+    if (s && rawObj && typeof rawObj === 'object') ['tutorial', 'tutorialStep', 'sound', 'gfx', 'groups', 'axis'].forEach(function (k) {
       if (s[k] === undefined && rawObj[k] !== undefined) s[k] = rawObj[k];
     });
     if (!s) { try { s = C.defaultState(); } catch (e2) { s = null; } }
@@ -222,6 +234,7 @@ window.BF = window.BF || {};
     if (state.assist == null) state.assist = true;
     if (typeof state.sound !== 'boolean') state.sound = true;
     if (state.gfx !== 'low' && state.gfx !== 'high') state.gfx = 'auto';
+    state.axis = state.axis === 1 ? 1 : 0;
     if (state.challenge && !challengeById(state.challenge)) state.challenge = null;
     ensureWeather();
   }
@@ -238,9 +251,16 @@ window.BF = window.BF || {};
   function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 400); }
 
   // ---------------------------------------------------------------- history
-  function snapshot() { return clone(state.pieces); }
-  function commit(before) {
-    if (JSON.stringify(before) === JSON.stringify(state.pieces)) return false;
+  // one history entry: the pieces and the quick-build group records (state.groups) together
+  function snapshot(label) { return { p: clone(state.pieces), g: state.groups ? clone(state.groups) : null, label: label || '' }; }
+  function restoreSnap(s) {
+    state.pieces = clone(s.p);
+    if (s.g) state.groups = clone(s.g); else delete state.groups;
+  }
+  function sameSnap(s) { return JSON.stringify(s.p) === JSON.stringify(state.pieces) && JSON.stringify(s.g || null) === JSON.stringify(state.groups || null); }
+  function commit(before, label) {
+    if (sameSnap(before)) return false;
+    if (label) before.label = label;
     undoStack.push(before);
     if (undoStack.length > HIST_MAX) undoStack.shift();
     redoStack.length = 0;
@@ -248,24 +268,36 @@ window.BF = window.BF || {};
     return true;
   }
   function undo() {
-    if (gesture && gesture.kind === 'stroke') return;
+    if (gesture && (gesture.kind === 'stroke' || gesture.kind === 'move')) return;
+    flushNudge();
     if (!undoStack.length) { setStatus('Nothing to undo.'); return; }
-    redoStack.push(snapshot());
-    state.pieces = undoStack.pop();
-    buildChanged(); setStatus('Undone.');
+    var s = undoStack.pop();
+    redoStack.push(snapshot(s.label));
+    restoreSnap(s);
+    clearMoveSel();
+    buildChanged(); setStatus(s.label ? 'Undone: ' + s.label + '.' : 'Undone.');
   }
   function redo() {
-    if (gesture && gesture.kind === 'stroke') return;
+    if (gesture && (gesture.kind === 'stroke' || gesture.kind === 'move')) return;
+    flushNudge();
     if (!redoStack.length) { setStatus('Nothing to redo.'); return; }
-    undoStack.push(snapshot());
-    state.pieces = redoStack.pop();
-    buildChanged(); setStatus('Redone.');
+    var s = redoStack.pop();
+    undoStack.push(snapshot(s.label));
+    restoreSnap(s);
+    clearMoveSel();
+    buildChanged(); setStatus(s.label ? 'Redone: ' + s.label + '.' : 'Redone.');
   }
   function updateUndoBtns() { el.undo.disabled = !undoStack.length; el.redo.disabled = !redoStack.length; }
-  function edit(fn) { var before = snapshot(); fn(); if (commit(before)) buildChanged(); }
+  function edit(fn, label) { flushNudge(); var before = snapshot(); fn(); if (commit(before, label)) { clearMoveSel(); buildChanged(); return true; } return false; }
 
-  // pieces changed: rebuild meshes, re-analyze, save
-  function buildChanged() { buildChangedLive(); updateUndoBtns(); saveSoon(); }
+  // pieces changed: rebuild meshes, re-analyze, save; tools registered through the API hear about it
+  function buildChanged() { buildChangedLive(); updateUndoBtns(); saveSoon(); fixDismissed = ''; fireChange(); }
+  function fireChange() {
+    if (inChange || !changeCbs.length) return;
+    inChange = true;
+    for (var i = 0; i < changeCbs.length; i++) { try { changeCbs[i](); } catch (e) { if (window.console) console.error(e); } }
+    inChange = false;
+  }
   function buildChangedLive() { buildVer++; dirty.stats = dirty.plane = dirty.hover = dirty.render = true; schedule(); }
 
   function getOcc() {
@@ -303,8 +335,9 @@ window.BF = window.BF || {};
     }
     gl = { renderer: renderer, scene: scene, camera: camera, handle: null, w: 0, h: 0,
       root: new THREE.Group(), guides: new THREE.Group(), overlay: new THREE.Group(), markers: new THREE.Group(),
-      hl: new THREE.Group(), ghost: new THREE.Group(), ghostM: new THREE.Group(), shadow: null, ghostCache: {}, layerGrid: null, mirrorPlane: null };
-    scene.add(gl.root, gl.guides, gl.overlay, gl.markers, gl.hl, gl.ghost, gl.ghostM);
+      hl: new THREE.Group(), ghost: new THREE.Group(), ghostM: new THREE.Group(), shadow: null, ghostCache: {}, layerGrid: null, mirrorPlane: null,
+      layerVis: new THREE.Group(), preview: new THREE.Group(), flashg: new THREE.Group(), selg: new THREE.Group() };
+    scene.add(gl.root, gl.guides, gl.overlay, gl.markers, gl.hl, gl.ghost, gl.ghostM, gl.layerVis, gl.preview, gl.flashg, gl.selg);
 
     var base = null;
     try { base = R.makeBaseplate(); } catch (e) { base = null; }
@@ -410,14 +443,15 @@ window.BF = window.BF || {};
     // centreline on the plate
     var cz = CZ + 0.5, cl = [];
     for (var x = 0; x < GX; x += 1) cl.push(x + 0.1, 0.04, cz, x + 0.6, 0.04, cz);
-    g.add(segs(cl, lineMat(0x1c6fd0, 0.9)));
+    var mid = new THREE.Group(); mid.add(segs(cl, lineMat(0x1c6fd0, 0.9)));
+    gl.midline = mid; g.add(mid);   // v6.1: slides half a stud when the middle line sits between two rows (state.axis)
     // mirror plane
     var mp = new THREE.Group();
     var pl = new THREE.Mesh(new THREE.PlaneGeometry(GX, GH), basicMat(0x1c6fd0, 0.07, { side: THREE.DoubleSide, noDepthWrite: true }));
     pl.position.set(GX / 2, GH / 2, cz);
     mp.add(pl);
     mp.add(segs(boxEdges(0, 0, cz, GX, GH, cz, []), lineMat(0x1c6fd0, 0.45)));
-    gl.mirrorPlane = mp; g.add(mp);
+    gl.mirrorPlane = mp; mid.add(mp);
     // nose arrow on the floor in front of the plate
     var sh = new THREE.Shape();
     sh.moveTo(0, -0.9); sh.lineTo(2.2, -0.9); sh.lineTo(2.2, -2); sh.lineTo(4.4, 0); sh.lineTo(2.2, 2); sh.lineTo(2.2, 0.9); sh.lineTo(0, 0.9); sh.lineTo(0, -0.9);
@@ -463,9 +497,10 @@ window.BF = window.BF || {};
     if (!gl || !gl.w || gl.w < 0) return;
     if (!_lv) _lv = new THREE.Vector3();
     var W = gl.w, H = gl.h, top = 44, bot = 48, side = 8, placed = [];
+    if (view.layerMode && el.layerBox) bot = Math.max(bot, el.layerBox.offsetHeight + 16);
     Object.keys(vlabels).forEach(function (id) {
       var L = vlabels[id], e = L.el;
-      if (!L.on || !L.at) { e.hidden = true; return; }
+      if (!L.on || !L.at || (view.layerMode && (id === 'wind' || id === 'air' || id === 'span' || id === 'nose'))) { e.hidden = true; return; }
       _lv.set(L.at[0], L.at[1], L.at[2]).project(gl.camera);
       if (!(_lv.z < 1) || !isFinite(_lv.x)) { e.hidden = true; return; }
       e.hidden = false;
@@ -509,6 +544,10 @@ window.BF = window.BF || {};
       return b;
     }
     gl.boxHL = boxHL(); gl.boxHL2 = boxHL(); H.add(gl.boxHL, gl.boxHL2);
+    // Move tool: the selected piece and its twin (outside gl.hl, so hover changes leave them alone)
+    gl.selA = boxHL(); gl.selB = boxHL();
+    [gl.selA, gl.selB].forEach(function (b) { b.userData.fill.material.opacity = 0.2; b.userData.line.material.depthTest = false; b.renderOrder = 35; b.userData.line.renderOrder = 35; });
+    gl.selg.add(gl.selA, gl.selB); gl.selg.visible = false;
     // ghost outlines
     gl.ghostBox = boxHL(); gl.ghostBoxM = boxHL();
     gl.ghostBox.userData.fill.material.opacity = gl.ghostBoxM.userData.fill.material.opacity = 0.22;
@@ -535,18 +574,19 @@ window.BF = window.BF || {};
   }
   // NOTE: planeBox is in view units (y converted with LY), like everything handed to the camera
   // camera pose that frames a box [x0,y0,z0,x1,y1,z1] from (yaw,pitch)
-  function fitPose(yaw, pitch, box) {
+  function fitPose(yaw, pitch, box, fov) {
+    fov = fov || FOV;
     var tx = (box[0] + box[3]) / 2, ty = (box[1] + box[4]) / 2, tz = (box[2] + box[5]) / 2;
     var B = camBasis(yaw, pitch);
     var aspect = gl ? gl.camera.aspect : 1.6;
-    var tv = Math.tan(THREE.MathUtils.degToRad(gl ? gl.camera.fov : 34) / 2), th = tv * aspect;
+    var tv = Math.tan(THREE.MathUtils.degToRad(fov) / 2), th = tv * aspect;
     var d = 5;
     for (var i = 0; i < 8; i++) {
       var p = new THREE.Vector3(i & 1 ? box[3] : box[0], i & 2 ? box[4] : box[1], i & 4 ? box[5] : box[2]).sub(new THREE.Vector3(tx, ty, tz));
       var depth = p.dot(B.o);
       d = Math.max(d, depth + Math.abs(p.dot(B.r)) / th, depth + Math.abs(p.dot(B.u)) / tv);
     }
-    return { yaw: yaw, pitch: pitch, dist: d * 1.06, tx: tx, ty: ty, tz: tz };
+    return { yaw: yaw, pitch: pitch, dist: d * 1.06, tx: tx, ty: ty, tz: tz, fov: fov };
   }
   function nearBox() {
     var pb = planeBox();
@@ -563,10 +603,12 @@ window.BF = window.BF || {};
       case 'front': return fitPose(0, 0.08, [near[0], 0, Math.min(near[2], -1.5), near[3], Math.max(5, near[4]), Math.max(near[5], GZ + 1.5)]);
       case 'side': return fitPose(Math.PI / 2, 0.08, [Math.min(near[0], -0.5), 0, near[2], Math.max(near[3], GX + 4.5), Math.max(5, near[4]), near[5]]);
       case 'top': return fitPose(wide ? Math.PI / 2 : Math.PI, 1.5605, vol);
+      case 'layer': return layerPose();
       default: return fitPose(0.7, 0.5, near);   // front-right three-quarter view: the nose faces the player
     }
   }
   function setView(name, instant) {
+    if (name !== 'layer' && view.layerMode) { setLayerMode(false, true); }
     cam.name = name;
     var to = viewPose(name);
     ['viewFront', 'viewSide', 'viewTop', 'view3dBtn'].forEach(function (id, i) {
@@ -575,19 +617,21 @@ window.BF = window.BF || {};
     animateTo(to, instant);
   }
   function animateTo(to, instant) {
-    if (instant || !gl || reduceMotion()) { Object.assign(cam, to); cam.anim = null; }
+    if (instant || !gl || reduceMotion()) { Object.assign(cam, to); if (to.fov == null) cam.fov = FOV; cam.anim = null; }
     else {
       var dy = to.yaw - cam.yaw;
       while (dy > Math.PI) dy -= 2 * Math.PI;
       while (dy < -Math.PI) dy += 2 * Math.PI;
       to.yaw = cam.yaw + dy;
-      cam.anim = { from: { yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist, tx: cam.tx, ty: cam.ty, tz: cam.tz }, to: to, t0: performance.now(), dur: 520 };
+      if (to.fov == null) to.fov = FOV;
+      cam.anim = { from: { yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist, tx: cam.tx, ty: cam.ty, tz: cam.tz, fov: cam.fov }, to: to, t0: performance.now(), dur: 520 };
     }
     hideHover(); dirty.render = true; schedule();
   }
   // "Fit": frame the whole plane again, keeping the current viewing angle
   function fitView(instant) {
     if (!gl) return;
+    if (view.layerMode) { setView('layer', instant); return; }
     if (cam.name) { setView(cam.name, instant); return; }
     animateTo(fitPose(cam.yaw, cam.pitch, nearBox()), instant);
   }
@@ -605,13 +649,13 @@ window.BF = window.BF || {};
     }
     return false;
   }
-  function refitIfOff(list) { if (!cam.anim && offFrame(list)) { fitView(false); return true; } return false; }
+  function refitIfOff(list) { if (!cam.anim && !view.layerMode && offFrame(list)) { fitView(false); return true; } return false; }
   function reduceMotion() { try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; } }
   function stepAnim(now) {
     var a = cam.anim; if (!a) return false;
     var t = clamp((now - a.t0) / a.dur, 0, 1);
     var e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-    ['yaw', 'pitch', 'dist', 'tx', 'ty', 'tz'].forEach(function (k) { cam[k] = a.from[k] + (a.to[k] - a.from[k]) * e; });
+    ['yaw', 'pitch', 'dist', 'tx', 'ty', 'tz', 'fov'].forEach(function (k) { cam[k] = a.from[k] + (a.to[k] - a.from[k]) * e; });
     if (t >= 1) { cam.anim = null; dirty.hover = true; }
     return true;
   }
@@ -625,6 +669,7 @@ window.BF = window.BF || {};
   }
   function applyCamera() {
     var c = gl.camera, cp = Math.cos(cam.pitch);
+    c.fov = cam.fov || FOV;
     c.position.set(cam.tx + cam.dist * cp * Math.cos(cam.yaw), cam.ty + cam.dist * Math.sin(cam.pitch), cam.tz + cam.dist * cp * Math.sin(cam.yaw));
     c.up.set(0, 1, 0);
     c.lookAt(cam.tx, cam.ty, cam.tz);
@@ -645,7 +690,8 @@ window.BF = window.BF || {};
     gl.camera.updateProjectionMatrix();
     if (first) setView('3d', true);
     else if (cam.name && !cam.anim) setView(cam.name, true);
-    dirty.render = true; schedule();
+    dirty.render = true;
+    if (!first) frame(performance.now()); else schedule();   // setSize clears the canvas: draw again now, not one frame later
   }
 
   // ---------------------------------------------------------------- frame loop (render on demand)
@@ -658,6 +704,10 @@ window.BF = window.BF || {};
     if (dirty.plane || planeVer !== buildVer) { dirty.plane = false; rebuildPlane(); dirty.render = true; }
     if (dirty.overlay) { dirty.overlay = false; rebuildOverlays(); dirty.render = true; }
     if (dirty.guides) { dirty.guides = false; updateGuides(); dirty.render = true; }
+    if (view.layerMode || gl.layerVis.children.length) rebuildLayerVis();
+    if (previewDirty) rebuildPreview();
+    var flashing = updateFlash(now);
+    if (flashing) dirty.render = true;
     var moving = stepAnim(now);
     if (moving) dirty.render = true;
     if (dirty.hover && !moving && !(gesture && (gesture.kind === 'orbit' || gesture.kind === 'pan' || gesture.kind === 'two'))) {
@@ -665,12 +715,13 @@ window.BF = window.BF || {};
     }
     if (dirty.render) {
       dirty.render = false;
+      updateSelBoxes();
       applyCamera();
       gl.renderer.render(gl.scene, gl.camera);
       placeLabels();
       dbg.renders++;
     }
-    if (moving) schedule();
+    if (moving || flashing) schedule();
   }
 
   function rebuildPlane() {
@@ -684,6 +735,7 @@ window.BF = window.BF || {};
       gl.handle = R.buildPlane(state.pieces, { shadows: false, stats: stats });
       gl.root.add(gl.handle.group);
       try { gl.handle.update(null, 0); } catch (e) {}
+      applyHidden();
     } catch (e) { if (window.console) console.error(e); }
     dbg.rebuilds++;
     // footprint "shadow" on the plate and red boxes for engines not bought yet
@@ -703,13 +755,20 @@ window.BF = window.BF || {};
     var bad = [];
     state.pieces.forEach(function (p) { if (!isOwned(p.k)) boxEdges(p.x - .04, vy(p.y) - .04, p.z - .04, p.x + p.sx + .04, vy(p.y + p.sy) + .04, p.z + p.sz + .04, bad); });
     if (bad.length) grp.add(segs(bad, lineMat(0xd9291c, 1, { depthTest: false })));
+    grp.visible = !view.layerMode;
     gl.shadow = grp; gl.root.add(grp);
   }
 
   function updateGuides() {
-    gl.mirrorPlane.visible = !!state.mirror;
-    gl.layerGrid.visible = view.layer > 0;
-    gl.layerGrid.position.y = vy(view.layer);
+    gl.mirrorPlane.visible = !!state.mirror && !view.layerMode;
+    gl.midline.position.z = axisZ() - (CZ + 0.5);
+    gl.layerGrid.visible = view.layer > 0 || view.layerMode;
+    gl.layerGrid.position.y = vy(view.layer) + (view.layerMode ? 0.2 : 0);
+    gl.layerGrid.children[1].visible = !view.layerMode;   // the veil replaces the blue tint in layer mode
+    gl.overlay.visible = gl.markers.visible = !view.layerMode;
+    if (gl.shadow) gl.shadow.visible = !view.layerMode;
+    if (!view.layerMode) vlabel('lnose', '', null);
+    applyHidden();
   }
 
   // ---------------------------------------------------------------- overlays + markers
@@ -1049,7 +1108,8 @@ window.BF = window.BF || {};
   }
   // the ghost piece for a target: touches the hovered face and grows away from it; centred on the other axes (on a side face the
   // height follows sideY); clamped into the volume
-  function ghostFor(T) {
+  function ghostFor(T) { return applyGhostOff(T.lm ? layerGhost(T) : ghostBase(T)); }
+  function ghostBase(T) {
     var s = curSize(), G = [GX, GY, GZ], mn = [];
     var side = !T.n[1];
     for (var a = 0; a < 3; a++) {
@@ -1061,7 +1121,7 @@ window.BF = window.BF || {};
     }
     var g = { k: sel.k, x: mn[0], y: mn[1], z: mn[2], sx: s[0], sy: s[1], sz: s[2], r: curRot(), u: curFlip(), c: curColor() };
     if (T.snap) g = snapGhost(T, g);
-    if (state.mirror && !T.n[2] && !SLIDE[g.k]) centreSnap(g);
+    if (state.mirror && !T.n[2] && !SLIDE[g.k]) centreSnap(g, T);
     // wedge, corner and arch leave part of their box empty: snap to the box of a neighbour of the same shape when the hovered
     // cell is in its empty part (two wedges completing one rectangle), and when the centred box does not fit, slide it
     // (still covering the hovered cell) to where it fits
@@ -1110,13 +1170,43 @@ window.BF = window.BF || {};
   // Mirror on: a piece that would sit across the centre line lop-sided (no twin, plane out of balance) snaps to the nearest symmetric
   // spot: centred on the line (odd width) or just beside it with its twin on the other side (ties go beside: that covers a seam).
   // An even width cannot be centred: it stays where it is, as one piece without a twin (straddlesEven tells the hint).
-  function crossesCentre(p) { var mz = 2 * CZ + 1 - p.z - p.sz; return p.z < mz + p.sz && mz < p.z + p.sz; }
-  function straddlesEven(p) { return !!(state.mirror && p && p.sz % 2 === 0 && crossesCentre(p)); }
-  function centreSnap(g) {
-    if (g.sz % 2 === 0 || !crossesCentre(g)) return;
-    var zc = CZ - (g.sz - 1) / 2;
+  // v6.1: the plane's middle line: on the stud row CZ (axis 0) or between rows CZ and CZ+1 (axis 1)
+  function AX() { return state && state.axis === 1 ? 1 : 0; }
+  function axisZ() {
+    try { if (typeof C.axisZ === 'function') { var v = C.axisZ(state); if (isFinite(v)) return v; } } catch (e) {}
+    return CZ + 0.5 + AX() * 0.5;
+  }
+  function mirZ(p) { return 2 * CZ + 1 + AX() - p.z - p.sz; }
+  function centreZ(sz) { return (2 * CZ + 1 + AX() - sz) / 2; }          // z of a piece centred on the middle line (integer only when it can be centred)
+  function centrable(sz) { return (sz + AX()) % 2 === 1; }               // odd widths on a stud row, even widths between two rows
+  // the mirror of a piece about the middle line (core's r/u rules; z from the axis even if the core does not know it yet); null if it is its own mirror
+  function mir(p) {
+    if (!p) return null;
+    var m = null;
+    try { m = C.mirrorPiece(p, AX()); } catch (e) { m = null; }
+    var z2 = mirZ(p);
+    if (!m) { if (z2 === p.z) return null; m = clone(p); }
+    m.z = z2;
+    if (z2 === p.z && (m.r | 0) === (p.r | 0)) return null;
+    if (p.g != null && m.g == null) m.g = p.g;
+    return m;
+  }
+  function crossesCentre(p) { var mz = mirZ(p); return p.z < mz + p.sz && mz < p.z + p.sz; }
+  function straddlesEven(p) { return !!(state.mirror && p && !centrable(p.sz) && crossesCentre(p)); }
+  // wing plates between two rows: pointing to one side of the middle line asks for a pair of plates (this one beside the line, its twin
+  // on the other side, each resting on one body row); pointing right at the line still gives one centred plate
+  var PAIRY = { plate: 1, tile: 1 };
+  function centreSnap(g, T) {
+    if (!centrable(g.sz) || !crossesCentre(g)) return;
+    var zc = centreZ(g.sz);
+    var pz = T && T.point ? +T.point[2] : NaN, line = axisZ();
+    if (AX() === 1 && PAIRY[g.k] && g.sz > 1 && isFinite(pz) && Math.abs(pz - line) > 0.3) {
+      var t0 = clone(g); t0.z = pz > line ? CZ + 1 : CZ + AX() - g.sz;
+      var tm = mir(t0);
+      if (t0.z >= 0 && t0.z + t0.sz <= GZ && C.canPlace(state.pieces, t0) && (!tm || C.canPlace(state.pieces.concat([t0]), tm))) { g.z = t0.z; return; }
+    }
     if (g.z === zc) return;
-    var zo = g.z > zc ? CZ + 1 : CZ - g.sz;
+    var zo = g.z > zc ? CZ + 1 : CZ + AX() - g.sz;
     var order = Math.abs(g.z - zc) < Math.abs(g.z - zo) ? [zc, zo] : [zo, zc];
     var fit = null;   // first that fits, but one that also holds by studs wins
     for (var i = 0; i < 2; i++) {
@@ -1128,7 +1218,7 @@ window.BF = window.BF || {};
     }
     if (fit !== null && !holds(state.pieces, g)) g.z = fit;
   }
-  function mirrorOf(p) { if (!state.mirror) return null; try { return C.mirrorPiece(p); } catch (e) { return null; } }
+  function mirrorOf(p) { if (!state.mirror) return null; return mir(p); }
   function findMirrorIdx(i) {
     var p = state.pieces[i], m = mirrorOf(p);
     if (!m) return -1;
@@ -1151,6 +1241,7 @@ window.BF = window.BF || {};
   }
   function currentTool() { return sel.tool; }
   function targetAt(cx, cy, tool) {
+    if (view.layerMode) return layerTarget(cx, cy, tool);
     var ray = rayAt(cx, cy);
     var T = march(ray, tool === 'place' ? { plate: true, layer: view.layer } : { plate: false, layer: 0 });
     // pointing into the air just beside a raised piece (a thin plate's side face is a third of a cell tall and easy to miss):
@@ -1217,12 +1308,22 @@ window.BF = window.BF || {};
   }
   function updateHover() {
     if (!gl) return;
-    if (!pointer.inside || (gesture && gesture.kind === 'stroke' && gesture.type === 'place' && false)) { hideHover(); return; }
+    if (gesture && (gesture.kind === 'move' || gesture.kind === 'tool')) return;
+    if (!pointer.inside || customDef()) { hideHover(); return; }   // a registered tool draws its own preview
     var tool = gesture && gesture.kind === 'stroke' ? gesture.type : (gesture && gesture.kind === 'rclick' ? 'erase' : currentTool());
     var T;
     if (gesture && gesture.kind === 'stroke' && gesture.type === 'place') T = gesture.lastT;
     else T = targetAt(pointer.x, pointer.y, tool);
     showHover(T, tool);
+    if (!T && view.layerMode && tool !== 'place') {
+      var L = layerTarget(pointer.x, pointer.y, 'place'), b = L ? pieceBelow(L.adj[0], L.adj[2]) : null;
+      if (b) setHint('That piece is on a lower layer (layer ' + (b.y + 1) + '): press PgDn to reach it.', 'warn');
+    }
+  }
+  // a plate beside a body piece on the centre line (side by side, so the studs do not reach)
+  function endsAtBody(g) {
+    var lz = looseList(stats);
+    return state.pieces.some(function (b, i) { return !NOT_BODY[b.k] && kind(b.k) && lz.indexOf(i) < 0 && b.z <= CZ + AX() && b.z + b.sz > CZ && sidesTouch(g, b); });
   }
   function showHover(T, tool) {
     gl.hl.children.forEach(function (c) { c.visible = false; });
@@ -1250,24 +1351,29 @@ window.BF = window.BF || {};
       if (gm) setGhost(gl.ghostM, gl.ghostBoxM, gm, !okm ? 'bad' : attm ? 'hold' : 'loose');
       showFace(T, mode);
       showGhostTag(g, own ? mode : 'buy');
+      var ot = offText(), zc = centreZ(g.sz), lop = centrable(g.sz) && crossesCentre(g) && g.z !== zc;
       if (!own) setHint('Buy the ' + kind(g.k).name + ' first.', 'bad');
-      else if (!ok) setHint('No room here.', 'bad');
+      else if (!ok) setHint('No room here.' + (state.mirror && crossesCentre(g) && PLATEK.indexOf(g.k) >= 0 ? ' ' + centreTxt() : '') + (ot ? ' ' + ot : ''), 'bad');
       else if (!att) setHint(body !== state.pieces && holds(state.pieces, g) ? 'Loose here: it holds only to an orange piece, which is loose itself. Lock that one to the plane first.'
-        : heightMismatch(g) || 'Loose here: it only touches side by side. Put it on top of or under a piece, or lock it with the next one.', 'warn');
-      else if (straddlesEven(g)) setHint('Even width across the centre line: one piece, no mirror twin, half a stud off-centre. An odd width (1, 3, 5) sits centred.', 'warn');
+        : state.mirror && gm && PLATEK.indexOf(g.k) >= 0 && endsAtBody(g) ? 'Loose here: it ends at the body but does not rest on it. Put an odd-width centre plate on the body first and build the wing halves on top (after you place these, one click adds it).'
+        : (heightMismatch(g) || 'Loose here: it only touches side by side. Put it on top of or under a piece, or lock it with the next one.') + (ot ? ' ' + ot : ''), 'warn');
+      else if (straddlesEven(g)) setHint((AX() ? 'Odd width across the middle line (between two rows): one piece, half a stud off-centre. ' : 'Even width across the centre line: one piece, half a stud off-centre. ') + centreTxt(), 'warn');
+      else if (lop) setHint('One stud off the centre line: lopsided. Arrow keys move the ghost one stud' + (ot ? '. ' + ot : '.'), 'warn');
+      else if (ot) setHint('Holds. ' + ot, 'good');
       else if (T.snap) setHint('Holds: placed at the height of the piece beside it. Point further away to build on the plate.', 'good');
       else setHint(state.pieces.length ? 'Holds: studs lock it on.' : 'First piece: build the rest onto it.', 'good');
       return;
     }
     var i = T.idx, p = state.pieces[i];
     if (!p) return;
-    hover.pi = i; hover.pm = (tool === 'erase' || tool === 'paint') ? findMirrorIdx(i) : -1;
-    var col = tool === 'erase' ? 0xd9291c : tool === 'pick' ? 0x1c6fd0 : (kind(p.k).colorable ? new THREE.Color(colHex(sel.c)).getHex() : 0x888888);
+    hover.pi = i; hover.pm = (tool === 'erase' || tool === 'paint' || tool === 'move') ? findMirrorIdx(i) : -1;
+    var col = tool === 'erase' ? 0xd9291c : tool === 'pick' || tool === 'move' ? 0x1c6fd0 : (kind(p.k).colorable ? new THREE.Color(colHex(sel.c)).getHex() : 0x888888);
     setBoxHL(gl.boxHL, p, col);
     if (hover.pm >= 0) setBoxHL(gl.boxHL2, state.pieces[hover.pm], col);
     var isLoose = looseList(stats).indexOf(i) >= 0;
     if (tool === 'paint' && !kind(p.k).colorable) setHint('This piece keeps its own colour.');
-    else if (isLoose) setHint('This piece is loose: nothing holds it by studs.', 'warn');
+    else if (isLoose) setHint('This piece is loose: nothing holds it by studs.' + (tool === 'move' ? ' Drag it onto or under another piece.' : ''), 'warn');
+    else if (tool === 'move') setHint(hover.pm >= 0 ? 'Drag to move it with its mirror twin. Click to select, then arrow keys nudge it.' : 'Drag to move it. Click to select, then arrow keys nudge it.', 'good');
     else setHint('');
   }
   // a loose ghost beside a plate whose top is at another height: one plate on top cannot lock both, so say so
@@ -1357,7 +1463,16 @@ window.BF = window.BF || {};
   }
   function updateHintBase() {
     var touch = pointer.type === 'touch' || isNarrow();
-    var t = sel.tool;
+    var t = sel.tool, cd = customDef();
+    if (cd) { hintBase = cd.def.title || cd.def.label || ''; setHint(); return; }
+    if (t === 'move') {
+      hintBase = touch ? 'Drag a piece to move it. Tap to select it.' : 'Drag a piece to move it. Click one, then arrow keys nudge it, PgUp / PgDn lift it, Delete removes it.';
+      setHint(); return;
+    }
+    if (view.layerMode && t === 'place') {
+      hintBase = touch ? 'Tap a cell: the piece lands on this layer.' : 'Click a cell: the piece lands on this layer, right there. Drag for a row.';
+      setHint(); return;
+    }
     if (touch) {
       hintBase = t === 'place' ? (view.paintTouch ? 'Tap or drag to place. Two fingers turn the view.' : 'Tap to place. Drag to turn the view.')
         : t === 'erase' ? 'Tap a piece to erase it.' : t === 'pick' ? 'Tap a piece to copy it.' : 'Tap a piece to colour it.';
@@ -1418,12 +1533,12 @@ window.BF = window.BF || {};
   function applyOnce(tool, T) {
     if (!T) return;
     var st = { changed: 0, blocked: null }, before = snapshot();
-    if (tool === 'place') { placePiece(ghostFor(T), st); if (st.changed) refitIfOff(state.pieces.slice(before.length)); }
+    if (tool === 'place') { placePiece(ghostFor(T), st); if (st.changed) { refitIfOff(state.pieces.slice(before.p.length)); resetGhostOff(); } }
     else if (tool === 'erase' && T.type === 'piece') eraseIdx(T.idx, st);
     else if (tool === 'paint' && T.type === 'piece') paintIdx(T.idx, st);
     else if (tool === 'pick' && T.type === 'piece') { pickFrom(state.pieces[T.idx]); snd('click'); return; }
     if (st.changed) snd(tool === 'erase' ? 'erase' : tool === 'paint' ? 'click' : 'place');
-    if (commit(before)) buildChanged();
+    if (commit(before)) { clearMoveSel(); buildChanged(); }
     reportBlocked(st);
   }
   function reportBlocked(st) {
@@ -1465,7 +1580,7 @@ window.BF = window.BF || {};
       var n0 = s.changed;
       for (var i = 1; i < line.length; i++) {
         var c = s.lastCell.slice(); c[b1] = line[i][0]; c[b2] = line[i][1];
-        s.lastT = { type: s.lastT.type, n: s.lastT.n, adj: c, cell: null, idx: -1, py: s.py };
+        s.lastT = { type: s.lastT.type, lm: s.lastT.lm, n: s.lastT.n, adj: c, cell: null, idx: -1, py: s.py };
         placePiece(ghostFor(s.lastT), s);
       }
       s.lastCell = cell;
@@ -1489,8 +1604,8 @@ window.BF = window.BF || {};
   function endStroke(cancel) {
     var s = gesture; if (!s || s.kind !== 'stroke') return;
     gesture = null;
-    if (cancel) { state.pieces = s.before; buildChangedLive(); dirty.hover = true; schedule(); return; }
-    if (commit(s.before)) { buildChanged(); if (s.type === 'place') refitIfOff(state.pieces.slice(s.before.length)); }
+    if (cancel) { restoreSnap(s.before); buildChangedLive(); dirty.hover = true; schedule(); return; }
+    if (commit(s.before)) { clearMoveSel(); buildChanged(); if (s.type === 'place') { refitIfOff(state.pieces.slice(s.before.p.length)); resetGhostOff(); } }
     reportBlocked(s);
     dirty.hover = true; schedule();
   }
@@ -1510,6 +1625,7 @@ window.BF = window.BF || {};
 
   // ---------------------------------------------------------------- pointer input
   function orbitBy(dx, dy) {
+    if (view.layerMode) { panBy(dx, dy); return; }   // the layer view stays flat: dragging slides it
     viewUserMoved();
     cam.yaw += dx * 0.008;
     cam.pitch = clamp(cam.pitch + dy * 0.008, -0.25, 1.5605);
@@ -1517,12 +1633,13 @@ window.BF = window.BF || {};
   }
   function zoomBy(f) {
     viewUserMoved();
-    cam.dist = clamp(cam.dist * f, 6, 180);
+    cam.dist = clamp(cam.dist * f, 6, view.layerMode ? 900 : 180);
     dirty.render = true; dirty.hover = true; schedule();
   }
   function panBy(dx, dy) {
     viewUserMoved();
     var B = camBasis(cam.yaw, cam.pitch), k = cam.dist * 0.0016;
+    if (gl && gl.h > 0) k = 2 * cam.dist * Math.tan(THREE.MathUtils.degToRad(cam.fov || FOV) / 2) / gl.h;   // the grabbed point follows the pointer
     cam.tx += (-B.r.x * dx + B.u.x * dy) * k;
     cam.ty = clamp(cam.ty + (-B.r.y * dx + B.u.y * dy) * k, -5, GY * LY + 5);
     cam.tz += (-B.r.z * dx + B.u.z * dy) * k;
@@ -1543,11 +1660,20 @@ window.BF = window.BF || {};
     if (gesture) return;
     e.preventDefault();
     try { el.view3d.focus({ preventScroll: true }); } catch (er) {}
+    flushNudge();
     if (e.button === 2) { gesture = { kind: 'rclick', id: e.pointerId, x0: e.clientX, y0: e.clientY, lx: e.clientX, ly: e.clientY }; capture(e); return; }
     if (e.button === 1) { gesture = { kind: 'pan', id: e.pointerId, lx: e.clientX, ly: e.clientY }; capture(e); el.view3d.classList.add('orbiting'); return; }
     if (e.button !== 0) return;
     if (e.altKey) { startOrbit(e); return; }
+    if (customDef()) {   // a registered tool takes the left button; if it does not want this press, the drag turns the view
+      if (callTool('onPointerDown', e) === true) { gesture = { kind: 'tool', id: e.pointerId }; capture(e); return; }
+      startOrbit(e); return;
+    }
     var tool = sel.tool, T = targetAt(e.clientX, e.clientY, tool);
+    if (tool === 'move') {
+      if (T && T.type === 'piece') { startMove(T, e); return; }
+      clearMoveSel(); startOrbit(e); return;
+    }
     if (!T || (tool !== 'place' && T.type !== 'piece')) { startOrbit(e); return; }   // empty space: drag turns the view
     capture(e);
     if (tool === 'pick') { pickFrom(state.pieces[T.idx]); gesture = { kind: 'done', id: e.pointerId }; return; }
@@ -1571,9 +1697,11 @@ window.BF = window.BF || {};
       if (g.kind === 'orbit') { orbitBy(e.clientX - g.lx, e.clientY - g.ly); g.lx = e.clientX; g.ly = e.clientY; return; }
       if (g.kind === 'pan') { panBy(e.clientX - g.lx, e.clientY - g.ly); g.lx = e.clientX; g.ly = e.clientY; return; }
       if (g.kind === 'stroke') { strokeMove(e); return; }
+      if (g.kind === 'move') { moveDrag(e); return; }
+      if (g.kind === 'tool') { callTool('onPointerMove', e); return; }
       return;
     }
-    if (!g) { dirty.hover = true; schedule(); }
+    if (!g) { if (customDef()) callTool('onPointerMove', e); dirty.hover = true; schedule(); }
   }
   function onUp(e) {
     if (!gl) return;
@@ -1581,9 +1709,11 @@ window.BF = window.BF || {};
     var g = gesture;
     if (!g || g.id !== e.pointerId) return;
     if (g.kind === 'stroke') { endStroke(false); return; }
+    if (g.kind === 'move') { endMove(false); return; }
     gesture = null;
     el.view3d.classList.remove('orbiting');
-    if (g.kind === 'rclick') {   // right-click without drag: erase the piece under the pointer
+    if (g.kind === 'tool') { callTool('onPointerUp', e); dirty.hover = true; schedule(); return; }
+    if (g.kind === 'rclick' && !customDef()) {   // right-click without drag: erase the piece under the pointer
       var T = targetAt(e.clientX, e.clientY, 'erase');
       if (T && T.type === 'piece') applyOnce('erase', T);
     }
@@ -1594,6 +1724,8 @@ window.BF = window.BF || {};
     var g = gesture;
     if (!g || g.id !== e.pointerId) return;
     if (g.kind === 'stroke') endStroke(false);
+    if (g.kind === 'move') { endMove(true); return; }
+    if (g.kind === 'tool') callTool('onPointerUp', e);
     gesture = null; el.view3d.classList.remove('orbiting');
   }
   function onLeave(e) {
@@ -1614,13 +1746,25 @@ window.BF = window.BF || {};
     var n = touchCount();
     if (n === 1) {
       if (gesture) return;
+      flushNudge();
+      if (customDef()) {
+        if (callTool('onPointerDown', e) === true) { gesture = { kind: 'tool', id: e.pointerId }; return; }
+        gesture = { kind: 'pending', id: e.pointerId, x0: e.clientX, y0: e.clientY, lx: e.clientX, ly: e.clientY, T: null, tool: sel.tool };
+        return;
+      }
       var tool = sel.tool, T = targetAt(e.clientX, e.clientY, tool);
+      if (tool === 'move') {
+        if (T && T.type === 'piece') { startMove(T, e); return; }
+        clearMoveSel();
+      }
       var usable = T && (tool === 'place' || T.type === 'piece');
       if (view.paintTouch && usable && tool !== 'pick') { startStroke(tool, T, e); return; }
       gesture = { kind: 'pending', id: e.pointerId, x0: e.clientX, y0: e.clientY, lx: e.clientX, ly: e.clientY, T: usable ? T : null, tool: tool };
       dirty.hover = true; schedule();
     } else if (n === 2) {
       if (gesture && gesture.kind === 'stroke') endStroke(true);   // second finger: undo what the first finger just did
+      if (gesture && gesture.kind === 'move') endMove(true);
+      if (gesture && gesture.kind === 'tool') callTool('onPointerUp', e);
       var ids = Object.keys(touches), a = touches[ids[0]], b = touches[ids[1]];
       gesture = { kind: 'two', mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 };
       hideHover();
@@ -1647,6 +1791,8 @@ window.BF = window.BF || {};
     }
     if (g.kind === 'orbit') { orbitBy(e.clientX - g.lx, e.clientY - g.ly); g.lx = e.clientX; g.ly = e.clientY; return; }
     if (g.kind === 'stroke') strokeMove(e);
+    if (g.kind === 'move') moveDrag(e);
+    if (g.kind === 'tool') callTool('onPointerMove', e);
   }
   function onTouchUp(e, cancel) {
     delete touches[e.pointerId];
@@ -1655,12 +1801,690 @@ window.BF = window.BF || {};
     if (g.kind === 'ignore') { if (!touchCount()) gesture = null; return; }
     if (g.id !== e.pointerId) return;
     if (g.kind === 'stroke') { endStroke(cancel); return; }
+    if (g.kind === 'move') { endMove(cancel); return; }
     gesture = null;
+    if (g.kind === 'tool') { callTool('onPointerUp', e); return; }
     if (g.kind === 'pending' && !cancel && g.T) {
       if (g.tool === 'pick') pickFrom(state.pieces[g.T.idx]);
       else applyOnce(g.tool, g.T);
     }
     pointer.inside = true; dirty.hover = true; schedule();
+  }
+
+  // ================================================================ v6: making bricks easy to add
+  // ---------------------------------------------------------------- layer mode (key L): one flat layer, a click lands exactly there
+  function layerPose() {
+    var wide = gl && gl.camera.aspect > 1.15, y = vy(view.layer);
+    // room at the screen's bottom edge for the layer bar (wide: screen-down is +z; narrow: screen-down is -x)
+    var box = wide ? [-0.6, y, -1.2, GX + 2.4, y + 0.3, GZ + 5.5] : [-5.5, y, -0.8, GX + 1.4, y + 0.3, GZ + 0.8];
+    return fitPose(wide ? Math.PI / 2 : Math.PI, 1.5605, box, FOV_LAYER);
+  }
+  function setLayerMode(on, quiet) {
+    on = !!on && !!gl;
+    if (on === view.layerMode) return;
+    if (gesture && (gesture.kind === 'stroke')) endStroke(false);
+    view.layerMode = on;
+    if (el.layerMode) { el.layerMode.setAttribute('aria-pressed', String(on)); el.layerMode.title = on ? 'Back to the 3D view (L)' : 'Layer mode: build one flat layer at a time (L)'; }
+    if (el.wrap) el.wrap.classList.toggle('layermode', on);
+    if (el.layerBack) el.layerBack.hidden = !on;
+    hideHover();
+    if (on) { setView('layer'); ['viewFront', 'viewSide', 'viewTop', 'view3dBtn'].forEach(function (id) { el[id].setAttribute('aria-pressed', 'false'); }); }
+    else if (!quiet) setView('3d');
+    applyHidden();
+    updateLayerReadout();
+    updateHintBase();
+    dirty.guides = dirty.hover = dirty.render = true; schedule();
+    if (!quiet) setStatus(on ? 'Layer mode: you see one layer from above. Click a cell: the piece lands on this layer. PgUp / PgDn change the layer.' : 'Back to 3D.');
+  }
+  // pieces the layer view hides: everything that starts above the layer, and tall pieces passing through it (drawn as outlines instead)
+  function layerHidden() {
+    var o = {}, L = view.layer;
+    state.pieces.forEach(function (p, i) { if (p.y > L || (p.y < L && p.y + p.sy > L)) o[i] = true; });
+    return o;
+  }
+  function applyHidden() {
+    if (!gl || !gl.handle || typeof gl.handle.setHidden !== 'function') return;
+    var h = view.layerMode ? layerHidden() : {};
+    if (gesture && gesture.kind === 'move') { h[gesture.i] = true; if (gesture.j >= 0) h[gesture.j] = true; }
+    // a quick-build tool re-editing a group: its old pieces hide while the preview shows the new shape
+    if (previewReq && previewReq.hide != null) state.pieces.forEach(function (p, i) { if (p.g === previewReq.hide) h[i] = true; });
+    try { gl.handle.setHidden(h); } catch (e) {}
+    dirty.render = true;
+  }
+  var layerVisKey = '';
+  function rebuildLayerVis() {
+    var key = view.layerMode ? buildVer + ':' + view.layer + ':' + (state.mirror ? 1 : 0) + ':' + AX() : '';
+    if (key === layerVisKey) return;
+    layerVisKey = key;
+    var G = gl.layerVis; clearGroup(G);
+    G.visible = view.layerMode;
+    if (!view.layerMode) return;
+    var L = view.layer, y = vy(L), O2 = getOcc();
+    // the veil: a light sheet at the bottom of the layer; what is below shows faintly through it
+    var veil = new THREE.Mesh(new THREE.PlaneGeometry(GX, GZ).rotateX(-Math.PI / 2), basicMat(0xf4f8fd, 0.7, { noDepthWrite: true, side: THREE.DoubleSide }));
+    var SH = 0.19;   // studs of the pieces below stick up about this far: the sheet lies just above them
+    veil.position.set(GX / 2, y + SH, GZ / 2); veil.renderOrder = 2; G.add(veil);
+    // the centre row: one stud wide
+    var az = axisZ(), cw = AX() ? 2 : 1;   // the middle: one stud row, or the two rows either side of the line
+    var cs = new THREE.Mesh(new THREE.PlaneGeometry(GX, cw).rotateX(-Math.PI / 2), basicMat(0x1c6fd0, 0.16, { noDepthWrite: true, side: THREE.DoubleSide }));
+    cs.position.set(GX / 2, y + SH + 0.004, az); cs.renderOrder = 3; G.add(cs);
+    var cl = [];
+    for (var x = 0; x < GX; x++) cl.push(x + 0.15, y + SH + 0.01, az, x + 0.85, y + SH + 0.01, az);
+    var cln = segs(cl, lineMat(0x1c6fd0, 0.8)); cln.renderOrder = 4; G.add(cln);
+    // studs directly below this layer: a piece placed over them holds; squares for pieces directly above (hidden)
+    var below = [], above = [], slice = [], sliceE = [];
+    for (var z = 0; z < GZ; z++) for (x = 0; x < GX; x++) {
+      if (L > 0) { var b = O2[x + GX * (L - 1 + GY * z)]; if (b >= 0 && O2[x + GX * (L + GY * z)] < 0) below.push([x, z]); }
+      if (L + 1 < GY) { var a = O2[x + GX * (L + 1 + GY * z)]; if (a >= 0 && O2[x + GX * (L + GY * z)] < 0) above.push([x, z]); }
+    }
+    if (below.length) {
+      var im = new THREE.InstancedMesh(new THREE.CircleGeometry(0.27, 14).rotateX(-Math.PI / 2), basicMat(0x1c6fd0, 0.75, { noDepthWrite: true }), below.length);
+      var m4 = new THREE.Matrix4();
+      below.forEach(function (c, i) { m4.makeTranslation(c[0] + 0.5, y + SH + 0.012, c[1] + 0.5); im.setMatrixAt(i, m4); });
+      im.renderOrder = 5; G.add(im);
+    }
+    if (above.length) {
+      var ae = [];
+      above.forEach(function (c) { var x0 = c[0] + 0.12, z0 = c[1] + 0.12, x1 = c[0] + 0.88, z1 = c[1] + 0.88, yy = y + SH + 0.015;
+        ae.push(x0, yy, z0, x1, yy, z0, x1, yy, z0, x1, yy, z1, x1, yy, z1, x0, yy, z1, x0, yy, z1, x0, yy, z0); });
+      var al = segs(ae, lineMat(0x5b667a, 0.55)); al.renderOrder = 5; G.add(al);
+    }
+    // tall pieces passing through this layer: their slice as a see-through box with an outline
+    state.pieces.forEach(function (p) {
+      if (!(p.y < L && p.y + p.sy > L)) return;
+      cellsOf(p).forEach(function (c) { if (c.y === L) slice.push([c.x + 0.04, y + 0.02, c.z + 0.04, 0.92, LY * 0.96, 0.92]); });
+      boxEdges(p.x + 0.02, y + 0.02, p.z + 0.02, p.x + p.sx - 0.02, y + LY, p.z + p.sz - 0.02, sliceE);
+    });
+    if (slice.length) { var si = instBoxes(slice, 0x8a95a5, 0.3); si.renderOrder = 6; G.add(si); }
+    if (sliceE.length) { var sl = segs(sliceE, lineMat(0x18202e, 0.9)); sl.renderOrder = 7; G.add(sl); }
+    vlabel('lnose', 'Nose', [GX + 0.2, y, axisZ()]);
+  }
+  // the layer in words, relative to the plane ("top of the body"), 1-based for players
+  function bodyRange() {
+    var lz = looseList(stats), lo = Infinity, hi = -Infinity;
+    state.pieces.forEach(function (p, i) {
+      if (NOT_BODY[p.k] || !kind(p.k) || lz.indexOf(i) >= 0) return;
+      if (!(p.z <= CZ && p.z + p.sz > CZ)) return;
+      lo = Math.min(lo, p.y); hi = Math.max(hi, p.y + p.sy);
+    });
+    return hi > lo ? [lo, hi] : null;
+  }
+  function layerWords(L) {
+    var b = bodyRange(), w;
+    if (!b) w = L === 0 ? 'on the build plate' : levelText(L) + ' up';
+    else if (L === b[1]) w = 'top of the body';
+    else if (L > b[1]) w = (L - b[1]) + (L - b[1] === 1 ? ' plate' : ' plates') + ' above the body';
+    else if (L >= b[0]) {
+      var k = L - b[0];
+      w = BS > 1 && k % BS === 0 ? 'inside the body, brick row ' + (k / BS + 1) : 'inside the body';
+    } else if (L === 0) w = 'on the build plate, under the body';
+    else w = (b[0] - L) + (b[0] - L === 1 ? ' plate' : ' plates') + ' under the body';
+    var plates = 0;
+    state.pieces.forEach(function (p) { if (PLATEK.indexOf(p.k) >= 0 && p.y === L) plates++; });
+    if (plates && !/body$/.test(w)) w += ', wing layer';
+    return w;
+  }
+  function updateLayerReadout() {
+    if (!el.layerTxt) return;
+    var L = view.layer, words = layerWords(L);
+    el.layerTxt.textContent = 'Layer ' + (L + 1) + ': ' + words;
+    el.layerTxt.title = levelText(L) + ', ' + fmt(L * CELL * LY, 2) + ' m above the plate';
+    el.layer.setAttribute('aria-valuetext', 'Layer ' + (L + 1) + ', ' + words);
+    if (el.layerInfo) {
+      if (!view.layerMode) { el.layerInfo.hidden = true; return; }
+      var here = 0, up = 0;
+      state.pieces.forEach(function (p) { if (p.y > L || (p.y < L && p.y + p.sy > L)) up++; else if (p.y === L) here++; });
+      el.layerInfo.hidden = false;
+      el.layerInfo.textContent = here + (here === 1 ? ' piece' : ' pieces') + ' on this layer' + (up ? ' · ' + up + ' hidden above' : '');
+    }
+  }
+
+  // ---------------------------------------------------------------- targets in layer mode: straight down onto the current layer
+  function layerTarget(cx, cy, tool) {
+    var L = view.layer, gr = gridRay(rayAt(cx, cy)), o = gr.o, d = gr.d;
+    if (Math.abs(d[1]) < 1e-9) return null;
+    var t = (L - o[1]) / d[1];
+    if (!(t > 0)) return null;
+    var px = o[0] + d[0] * t, pz = o[2] + d[2] * t;
+    if (px < 0 || pz < 0 || px >= GX || pz >= GZ) return null;
+    var x = Math.floor(px), z = Math.floor(pz);
+    if (tool === 'place') return { type: L ? 'layer' : 'plate', lm: true, t: t, idx: -1, cell: null, n: [0, 1, 0], adj: [x, L, z], point: [px, L, pz] };
+    var i = occAt(x, L, z);
+    if (i < 0) return null;
+    return { type: 'piece', lm: true, t: t, idx: i, py: state.pieces[i].y, cell: [x, L, z], n: [0, 1, 0], adj: [x, L + 1, z], point: [px, L, pz] };
+  }
+  // the topmost piece below the layer at a cell (for the "it is on a lower layer" hint)
+  function pieceBelow(x, z) {
+    for (var y = view.layer - 1; y >= 0; y--) { var i = occAt(x, y, z); if (i >= 0) return { i: i, y: y }; }
+    return null;
+  }
+  function layerGhost(T) {
+    var s = curSize();
+    return { k: sel.k, x: clamp(T.adj[0] - Math.floor((s[0] - 1) / 2), 0, GX - s[0]), y: clamp(view.layer, 0, GY - s[1]),
+             z: clamp(T.adj[2] - Math.floor((s[2] - 1) / 2), 0, GZ - s[2]), sx: s[0], sy: s[1], sz: s[2], r: curRot(), u: curFlip(), c: curColor() };
+  }
+  // ghost nudge: arrow keys shift the ghost from where the pointer put it (reset by the next click or Esc)
+  function applyGhostOff(g) {
+    if (!ghostOff.x && !ghostOff.z) return g;
+    var t = clone(g);
+    t.x = clamp(t.x + ghostOff.x, 0, GX - t.sx); t.z = clamp(t.z + ghostOff.z, 0, GZ - t.sz);
+    return t;
+  }
+  function resetGhostOff() { if (ghostOff.x || ghostOff.z) { ghostOff.x = ghostOff.z = 0; dirty.hover = true; schedule(); } }
+  function offText() {
+    var t = [];
+    if (ghostOff.x) t.push(Math.abs(ghostOff.x) + (ghostOff.x > 0 ? ' toward the nose' : ' toward the tail'));
+    if (ghostOff.z) t.push(Math.abs(ghostOff.z) + (ghostOff.z > 0 ? ' to the right' : ' to the left'));
+    return t.length ? 'Ghost moved ' + t.join(', ') + ' (Esc resets).' : '';
+  }
+  // arrow keys follow the screen: the grid direction (x or z) that looks most like "up" / "right" from where the camera stands
+  function arrowDir(key) {
+    var fx = -Math.cos(cam.yaw), fz = -Math.sin(cam.yaw);   // ground direction the camera looks along (screen up)
+    var rx = -fz, rz = fx;                                     // screen right
+    var vx, vz;
+    if (key === 'ArrowUp') { vx = fx; vz = fz; } else if (key === 'ArrowDown') { vx = -fx; vz = -fz; }
+    else if (key === 'ArrowRight') { vx = rx; vz = rz; } else { vx = -rx; vz = -rz; }
+    return Math.abs(vx) >= Math.abs(vz) ? [vx > 0 ? 1 : -1, 0] : [0, vz > 0 ? 1 : -1];
+  }
+
+  // ---------------------------------------------------------------- Move tool (key M): drag a piece (and its mirror twin), nudge with keys
+  function clearMoveSel() { moveSel = null; if (gl && gl.selg) gl.selg.visible = false; dirty.render = true; }
+  function selectForMove(i) {
+    var p = state.pieces[i]; if (!p) { clearMoveSel(); return; }
+    var j = findMirrorIdx(i);
+    moveSel = { i: i, j: j, p: clone(p), q: j >= 0 ? clone(state.pieces[j]) : null };
+    dirty.render = true; schedule();
+  }
+  function moveSelValid() {
+    if (!moveSel) return false;
+    var p = state.pieces[moveSel.i];
+    if (!p || !samePiece(p, moveSel.p) || (moveSel.j >= 0 && (!state.pieces[moveSel.j] || !samePiece(state.pieces[moveSel.j], moveSel.q)))) { clearMoveSel(); return false; }
+    return true;
+  }
+  function updateSelBoxes() {
+    if (!gl || !gl.selg) return;
+    var on = sel.tool === 'move' && moveSelValid() && !(gesture && gesture.kind === 'move');
+    gl.selg.visible = on;
+    if (!on) return;
+    setBoxHL(gl.selA, state.pieces[moveSel.i], 0x1c6fd0);
+    gl.selB.visible = moveSel.j >= 0;
+    if (moveSel.j >= 0) setBoxHL(gl.selB, state.pieces[moveSel.j], 0x1c6fd0);
+  }
+  // where piece i (and twin j) would be after a shift; validity and hold
+  function movedPair(i, j, dx, dy, dz) {
+    var p = state.pieces[i], q = j >= 0 ? state.pieces[j] : null;
+    var np = clone(p); np.x += dx; np.y += dy; np.z += dz;
+    var nq = null;
+    if (q) { nq = clone(q); nq.x += dx; nq.y += dy; nq.z -= dz; }
+    var others = state.pieces.filter(function (r, k) { return k !== i && k !== j; });
+    var ok = C.canPlace(others, np) && (!nq || C.canPlace(others.concat([np]), nq));
+    // only pieces that hold to the plane count (a piece clipped to a loose piece is loose too)
+    var lz = looseList(stats), lset = {}; lz.forEach(function (k) { lset[k] = 1; });
+    var body = state.pieces.filter(function (r, k) { return k !== i && k !== j && !lset[k]; });
+    var att = ok && (holds(body, np) || (nq && holds(body, nq) && holds(body.concat([nq]), np)));
+    return { np: np, nq: nq, ok: ok, att: !!att };
+  }
+  function startMove(T, e) {
+    var i = T.idx; selectForMove(i);
+    var p = state.pieces[i];
+    var py = T.point ? T.point[1] : p.y;   // drag across the horizontal plane through the grabbed point
+    var P = planeAt(e.clientX, e.clientY, py);
+    gesture = { kind: 'move', id: e.pointerId, i: i, j: moveSel.j, py: py, p0: P, dx: 0, dz: 0, moved: false, res: null, x0: e.clientX, y0: e.clientY };
+    capture(e);
+    hideHover();
+    setHint('Drag it to a new spot. Let go on "No room" and it goes back.', 'good');
+  }
+  function planeAt(cx, cy, yLayer) {
+    var gr = gridRay(rayAt(cx, cy)), o = gr.o, d = gr.d;
+    if (Math.abs(d[1]) < 1e-9) return null;
+    var t = (yLayer - o[1]) / d[1];
+    if (!(t > 0)) return null;
+    return [o[0] + d[0] * t, o[2] + d[2] * t];
+  }
+  function moveDrag(e) {
+    var g = gesture;
+    if (!g.moved && Math.hypot(e.clientX - g.x0, e.clientY - g.y0) < 4) return;
+    var P = planeAt(e.clientX, e.clientY, g.py);
+    if (!P || !g.p0) return;
+    var p = state.pieces[g.i];
+    var dx = clamp(Math.floor(P[0]) - Math.floor(g.p0[0]), -p.x, GX - p.sx - p.x);
+    var dz = clamp(Math.floor(P[1]) - Math.floor(g.p0[1]), -p.z, GZ - p.sz - p.z);
+    if (g.j >= 0) { var q = state.pieces[g.j]; dz = clamp(dz, q.z + q.sz - GZ, q.z); }
+    if (!g.moved) { g.moved = true; applyHidden(); }
+    if (dx === g.dx && dz === g.dz && g.res) return;
+    g.dx = dx; g.dz = dz;
+    var r = g.res = movedPair(g.i, g.j, dx, 0, dz);
+    var mode = !r.ok ? 'bad' : r.att ? 'hold' : 'loose';
+    if (!dx && !dz) mode = 'hold';
+    gl.hl.children.forEach(function (c) { c.visible = false; });
+    gl.ghost.visible = gl.ghostM.visible = false;
+    setGhost(gl.ghost, gl.ghostBox, r.np, mode);
+    if (r.nq) setGhost(gl.ghostM, gl.ghostBoxM, r.nq, mode);
+    showGhostTag(r.np, mode);
+    setHint(mode === 'bad' ? 'No room here: let go and it goes back.' : mode === 'loose' ? 'Loose here: it would only touch side by side.' : 'Holds here.', mode === 'bad' ? 'bad' : mode === 'loose' ? 'warn' : 'good');
+    dirty.render = true; schedule();
+  }
+  function endMove(cancel) {
+    var g = gesture; if (!g || g.kind !== 'move') return;
+    gesture = null;
+    gl.ghost.visible = gl.ghostM.visible = false;
+    gl.hl.children.forEach(function (c) { c.visible = false; });
+    applyHidden();
+    if (!cancel && g.moved && (g.dx || g.dz)) {
+      var r = g.res || movedPair(g.i, g.j, g.dx, 0, g.dz);
+      if (!r.ok) { snd('error'); setStatus('No room there: the piece went back.', true); }
+      else {
+        var before = snapshot();
+        var p = state.pieces[g.i]; p.x = r.np.x; p.z = r.np.z;
+        if (g.j >= 0 && r.nq) { var q = state.pieces[g.j]; q.x = r.nq.x; q.z = r.nq.z; }
+        if (commit(before, 'Move')) { buildChanged(); snd('place'); }
+        selectForMove(g.i);
+        setStatus(r.att ? 'Moved. It holds.' : 'Moved. It is loose here: lock it with a piece above or below.', !r.att);
+      }
+    } else if (!g.moved) setStatus('Selected. Arrow keys nudge it, PgUp / PgDn lift it, Delete removes it.');
+    dirty.hover = dirty.render = true; schedule();
+  }
+  // nudges: each burst of key presses is one undo step
+  function nudgePiece(dx, dy, dz) {
+    if (!moveSelValid()) return false;
+    var r = movedPair(moveSel.i, moveSel.j, dx, dy, dz);
+    var p = state.pieces[moveSel.i], np = r.np;
+    if (np.x < 0 || np.z < 0 || np.y < 0 || np.x + np.sx > GX || np.y + np.sy > GY || np.z + np.sz > GZ || (r.nq && (r.nq.z < 0 || r.nq.z + r.nq.sz > GZ))) {
+      snd('error'); setStatus('It is at the edge of the build area.', true); return true;
+    }
+    if (!r.ok) { snd('error'); setStatus('No room there.', true); return true; }
+    if (!nudge) nudge = { before: snapshot(), timer: 0 };
+    clearTimeout(nudge.timer);
+    nudge.timer = setTimeout(flushNudge, 1100);
+    p.x = np.x; p.y = np.y; p.z = np.z;
+    if (r.nq) { var q = state.pieces[moveSel.j]; q.x = r.nq.x; q.y = r.nq.y; q.z = r.nq.z; }
+    moveSel.p = clone(p); moveSel.q = moveSel.j >= 0 ? clone(state.pieces[moveSel.j]) : null;
+    buildChangedLive();
+    snd('click', 40);
+    setStatus((r.att ? 'Nudged. It holds.' : 'Nudged. Loose here.') + (dy ? ' Bottom on layer ' + (np.y + 1) + '.' : ''), !r.att);
+    return true;
+  }
+  function flushNudge() {
+    if (!nudge) return;
+    var n = nudge; nudge = null; clearTimeout(n.timer);
+    var keep = moveSel;
+    if (commit(n.before, 'Nudge')) { buildChanged(); }
+    moveSel = keep;
+  }
+  function deleteSelected() {
+    if (!moveSelValid()) return false;
+    flushNudge();
+    var i = moveSel.i, j = moveSel.j;
+    edit(function () { [i, j].filter(function (k) { return k >= 0; }).sort(function (a, b) { return b - a; }).forEach(function (k) { state.pieces.splice(k, 1); }); }, 'Delete');
+    snd('erase'); setStatus(j >= 0 ? 'Removed both mirror pieces. Undo brings them back.' : 'Removed. Undo brings it back.');
+    clearMoveSel();
+    return true;
+  }
+
+  // ---------------------------------------------------------------- centre line help
+  var CENTRE_TXT = 'The centre line is one stud wide: use an odd width here, or put an odd-width centre plate on the body first and build the wing halves on top.';
+  function centreTxt() { return AX() ? 'The middle line runs between two rows: use an even width here, or put an even-width centre plate on the body first and build the wing halves on top.' : CENTRE_TXT; }
+  // an odd-width piece one stud off the centre line with nothing to balance it: "Centre it" moves it onto the line
+  function offCentre(i) {
+    var p = state.pieces[i]; if (!p || !centrable(p.sz)) return false;
+    var zc = centreZ(p.sz);
+    if (Math.abs(p.z - zc) !== 1) return false;
+    if (findMirrorIdx(i) >= 0) return false;
+    var mz = mirZ(p);   // where its twin would be
+    for (var j = 0; j < state.pieces.length; j++) { var q = state.pieces[j]; if (j !== i && q.k === p.k && q.z === mz && q.x === p.x && q.y === p.y && q.sx === p.sx && q.sz === p.sz) return false; }
+    var t = clone(p); t.z = zc;
+    return C.canPlace(state.pieces.filter(function (q, k) { return k !== i; }), t);
+  }
+  function centreIt(i) {
+    if (!offCentre(i)) return false;
+    var p = state.pieces[i], zc = centreZ(p.sz);
+    edit(function () { state.pieces[i].z = zc; }, 'Centre it');
+    snd('place');
+    setStatus('Centred on the centre line.');
+    return true;
+  }
+  // a mirrored pair of plates that end at the body side by side but rest on nothing: raise them one layer above the body top and
+  // put an odd-width centre plate on the body under their inner ends, so its studs hold both halves
+  function sidesTouch(a, b) {
+    if (!(a.y < b.y + b.sy && b.y < a.y + a.sy)) return false;
+    var tx = (a.x + a.sx === b.x || b.x + b.sx === a.x) && a.z < b.z + b.sz && b.z < a.z + a.sz;
+    var tz = (a.z + a.sz === b.z || b.z + b.sz === a.z) && a.x < b.x + b.sx && b.x < a.x + a.sx;
+    return tx || tz;
+  }
+  function centrePlateFix(i, pieces) {
+    pieces = pieces || state.pieces;
+    var P = pieces[i]; if (!P || PLATEK.indexOf(P.k) < 0 || !state.mirror) return null;
+    var Mi = -1, mp = mir(P);
+    if (!mp) return null;
+    for (var j = 0; j < pieces.length; j++) if (j !== i && samePiece(pieces[j], mp)) { Mi = j; break; }
+    if (Mi < 0) return null;
+    var R0 = P.z > CZ ? P : pieces[Mi], k = R0.z - CZ;
+    if (k < 1 || k > 3) return null;
+    var onMid = function (b) { return b.z <= CZ + AX() && b.z + b.sz > CZ; };
+    var others = pieces.filter(function (q, n) { return n !== i && n !== Mi; });
+    var st; try { st = C.analyze(others, state); } catch (e) { return null; }
+    var lz = {}; (st.loose || []).forEach(function (n) { lz[n] = 1; });
+    // body pieces on the centre line beside the pair
+    var yT = -1, touch = false;
+    others.forEach(function (b, n) {
+      if (lz[n] || NOT_BODY[b.k] || !onMid(b)) return;
+      if (b.x >= P.x + P.sx || P.x >= b.x + b.sx) return;
+      if (sidesTouch(P, b) || sidesTouch(pieces[Mi], b)) touch = true;
+      if (b.y <= P.y + P.sy) yT = Math.max(yT, b.y + b.sy);
+    });
+    if (!touch || yT < 0 || yT + 2 > GY) return null;
+    var K = kind('plate'); if (!K) return null;
+    var cands = [];
+    K.sizes.forEach(function (s) {
+      if (s[1] !== 1) return;
+      [0, 1].forEach(function (r) {
+        var o = orientK(K, s, r);
+        var zc0 = centreZ(o[2]);
+        if (!centrable(o[2]) || zc0 + o[2] - 1 < R0.z) return;   // centred on the middle line and reaching under the inner ends of the halves
+        cands.push({ o: o, r: r, score: o[2] * 100 + Math.abs(o[0] - P.sx) + (o[0] < P.sx ? 50 : 0) });
+      });
+    });
+    cands.sort(function (a, b) { return a.score - b.score; });
+    var P2 = clone(P), M2 = clone(pieces[Mi]); P2.y = M2.y = yT + 1;
+    for (var c = 0; c < cands.length; c++) {
+      var o = cands[c].o, x0 = P.x + Math.floor((P.sx - o[0]) / 2);
+      for (var dxx = 0; dxx < 6; dxx++) {
+        var xs = [x0 + dxx, x0 - dxx];
+        for (var q = 0; q < 2; q++) {
+          var cx = clamp(xs[q], 0, GX - o[0]);
+          if (cx + o[0] <= P.x || cx >= P.x + P.sx) continue;   // must sit under the halves
+          var Cp = { k: 'plate', x: cx, y: yT, z: centreZ(o[2]), sx: o[0], sy: 1, sz: o[2], r: cands[c].r, u: 0, c: P.c };
+          if (P.g != null) Cp.g = P.g;
+          if (!C.canPlace(others, Cp)) continue;
+          var a1 = others.concat([Cp]);
+          if (!C.canPlace(a1, P2)) continue;
+          var a2 = a1.concat([P2]);
+          if (!C.canPlace(a2, M2)) continue;
+          var out = a2.concat([M2]), s2;
+          try { s2 = C.analyze(out, state); } catch (e) { continue; }
+          var n0 = others.length, lz2 = s2.loose || [];
+          if (lz2.indexOf(n0) >= 0 || lz2.indexOf(n0 + 1) >= 0 || lz2.indexOf(n0 + 2) >= 0) continue;
+          return { pieces: out, centre: Cp };
+        }
+      }
+    }
+    return null;
+  }
+  function applyCentrePlate(i) {
+    var f = centrePlateFix(i);
+    if (!f) { snd('error'); setStatus('No room for a centre plate there. Try "Lock loose pieces".', true); return false; }
+    edit(function () { state.pieces = f.pieces; }, 'Centre plate');
+    snd('place');
+    flashPieces([f.centre]);
+    setStatus('Added a ' + f.centre.sz + '-wide centre plate on the body and set both wing halves on it: they hold now.');
+    return true;
+  }
+  // the first centre-line problem worth a one-click fix, or null
+  // the body's width across the middle: an even-width body wants the line between two rows, an odd one a stud row
+  function axisOffer() {
+    var lz = looseList(stats), z0 = Infinity, z1 = -Infinity;
+    state.pieces.forEach(function (b, i) {
+      if (NOT_BODY[b.k] || !kind(b.k) || lz.indexOf(i) >= 0 || !(b.z <= CZ + 1 && b.z + b.sz > CZ)) return;
+      z0 = Math.min(z0, b.z); z1 = Math.max(z1, b.z + b.sz);
+    });
+    if (!(z1 > z0)) return null;
+    // a body built of side-by-side rows: take in the rows lying right beside the middle ones too (a 3-wide body is not 2 wide)
+    for (var grow = true, guard = 0; grow && guard < 8; guard++) {
+      grow = false;
+      state.pieces.forEach(function (b, i) {
+        if (NOT_BODY[b.k] || !kind(b.k) || lz.indexOf(i) >= 0 || b.z > z1 || b.z + b.sz < z0) return;
+        if (b.z < z0 || b.z + b.sz > z1) { z0 = Math.min(z0, b.z); z1 = Math.max(z1, b.z + b.sz); grow = true; }
+      });
+    }
+    var w = z1 - z0, mid = (z0 + z1) / 2;
+    if (AX() === 0 && w % 2 === 0 && mid === CZ + 1)
+      return { id: 'ax1:' + w, text: 'Your body is ' + w + ' studs wide: put the middle line between two rows?', label: 'Between two rows', fn: function () { setAxis(1); } };
+    if (AX() === 1 && w % 2 === 1 && mid === CZ + 0.5)
+      return { id: 'ax0:' + w, text: 'Your body is ' + w + (w === 1 ? ' stud' : ' studs') + ' wide: put the middle line on its stud row?', label: 'On a stud row', fn: function () { setAxis(0); } };
+    return null;
+  }
+  function centreIssue() {
+    if (!stats) return null;
+    var ao = axisOffer(); if (ao) return ao;
+    var lz = looseList(stats);
+    for (var a = 0; a < lz.length; a++) {
+      var i = lz[a], p = state.pieces[i];
+      if (!p || PLATEK.indexOf(p.k) < 0 || !state.mirror || p.z <= CZ) continue;
+      var f = centrePlateFix(i);
+      if (f) return { id: 'cp' + i + ':' + buildVer, text: 'These wing plates end at the body but do not rest on it, so they are loose. ' + (AX() ? 'An even-width' : 'An odd-width') + ' centre plate on the body holds both halves.', label: 'Add a centre plate', fn: function () { applyCentrePlate(i); } };
+    }
+    for (var n = 0; n < state.pieces.length; n++) if (offCentre(n)) {
+      var q = state.pieces[n];
+      return { id: 'oc' + n + ':' + buildVer, text: 'This ' + q.sx + '×' + q.sz + ' ' + (kind(q.k) ? kind(q.k).name.toLowerCase() : 'piece') + ' is one stud off the middle line, so the plane is lopsided.', label: 'Centre it', idx: n,
+               fn: (function (k) { return function () { centreIt(k); }; })(n) };
+    }
+    return null;
+  }
+  function renderFixBar() {
+    if (!el.fixBar) return;
+    var f = gl ? centreIssue() : null;
+    if (!f || fixDismissed === f.id.split(':')[0]) { el.fixBar.hidden = true; el.fixBar._f = null; return; }
+    el.fixBar._f = f;
+    el.fixTxt.textContent = f.text;
+    el.fixBtn.textContent = f.label;
+    el.fixBar.hidden = false;
+  }
+
+  // ---------------------------------------------------------------- "Lock loose pieces" (BF.core.lockLoose)
+  function canLock() { return typeof C.lockLoose === 'function'; }
+  function lockLoosePieces() {
+    if (!canLock()) { setStatus('This version cannot lock pieces by itself yet: put a plate across each seam.', true); return; }
+    var before = looseList(stats).length;
+    if (!before) { setStatus('Nothing is loose.'); return; }
+    var res = null;
+    try { res = C.lockLoose(clone(state.pieces), state); } catch (e) { if (window.console) console.error(e); }
+    if (!res || !Array.isArray(res.pieces)) { snd('error'); setStatus('Could not lock them: put a plate across each seam.', true); return; }
+    var old = state.pieces, added = Array.isArray(res.added) ? res.added : res.pieces.filter(function (q) { return !old.some(function (o) { return samePiece(o, q); }); });
+    edit(function () { state.pieces = res.pieces.filter(function (q) { return q && kind(q.k); }); }, 'Lock loose pieces');
+    runAnalyze(); dirty.stats = false; dirty.overlay = true; schedule();
+    var left = looseList(stats).length, n = added.length;
+    if (n) { snd('place'); flashPieces(added); } else snd('error');
+    var msg = 'Added ' + n + (n === 1 ? ' plate.' : ' plates.');
+    if (left) msg += ' ' + left + (left === 1 ? ' piece still loose: it touches nothing.' : ' pieces still loose: they touch nothing.');
+    else msg += ' Nothing is loose now.';
+    setStatus(msg, left > 0);
+  }
+  function flashPieces(list) {
+    if (!gl || !list || !list.length) return;
+    flash = { list: clone(list), t0: performance.now() };
+    dirty.render = true; schedule();
+  }
+  function updateFlash(now) {
+    var G = gl.flashg;
+    if (!flash) { if (G.children.length) clearGroup(G); return false; }
+    var t = (now - flash.t0) / 1000;
+    if (t > 2.6) { flash = null; clearGroup(G); return false; }
+    if (!G.children.length) {
+      var e = [], fills = [];
+      flash.list.forEach(function (p) {
+        boxEdges(p.x - .06, vy(p.y) - .06, p.z - .06, p.x + p.sx + .06, vy(p.y + p.sy) + .06, p.z + p.sz + .06, e);
+        fills.push([p.x - .04, vy(p.y) - .04, p.z - .04, p.sx + .08, vy(p.sy) + .08, p.sz + .08]);
+      });
+      var f = instBoxes(fills, 0xf7c614, 0.5); f.material.depthTest = false; f.renderOrder = 45; G.add(f);
+      var ln = segs(e, lineMat(0xb08a00, 1, { depthTest: false })); ln.renderOrder = 46; G.add(ln);
+    }
+    var k = 0.5 + 0.5 * Math.cos(t * Math.PI * 2.2);
+    G.children[0].material.opacity = 0.18 + 0.45 * k * (1 - t / 2.6);
+    return true;
+  }
+
+  // ---------------------------------------------------------------- tool preview (BF.ui.api.setPreview): translucent pieces, red where bad
+  function rebuildPreview() {
+    previewDirty = false;
+    var G = gl.preview;
+    for (var i = G.children.length - 1; i >= 0; i--) {
+      var c = G.children[i]; G.remove(c);
+      if (c.userData && c.userData.own) disposeTree(c);   // clones share the cached geometry; only the outline is ours
+    }
+    var R0 = previewReq;
+    if (!R0 || !R0.list.length) { dirty.render = true; return; }
+    if (!gl.prevCache || gl.prevN > 400) {
+      if (gl.prevCache) Object.keys(gl.prevCache).forEach(function (k) { disposeTree(gl.prevCache[k]); });
+      gl.prevCache = {}; gl.prevN = 0;
+    }
+    var badSet = {}; (R0.bad || []).forEach(function (k) { badSet[k] = 1; });
+    var good = [], bad = [];
+    R0.list.forEach(function (p, n) {
+      if (!p || !kind(p.k)) return;
+      var b = !!badSet[n], key = [p.k, p.sx, p.sy, p.sz, p.r | 0, p.u | 0, p.c | 0, b ? 1 : 0].join(',');
+      var proto = gl.prevCache[key];
+      if (!proto) {
+        try { proto = R.makePiece(p, { ghost: true, bad: b }); } catch (e) { proto = null; }
+        if (!proto) proto = new THREE.Mesh(new THREE.BoxGeometry(p.sx, vy(p.sy), p.sz).translate(p.sx / 2, vy(p.sy) / 2, p.sz / 2), basicMat(b ? 0xd9291c : 0xffffff, 0.5));
+        gl.prevCache[key] = proto; gl.prevN++;
+      }
+      var o = proto.clone();
+      o.position.set(p.x, vy(p.y), p.z);
+      G.add(o);
+      boxEdges(p.x - .02, vy(p.y) - .02, p.z - .02, p.x + p.sx + .02, vy(p.y + p.sy) + .02, p.z + p.sz + .02, b ? bad : good);
+    });
+    if (good.length) { var lg = segs(good, lineMat(0x1c6fd0, 0.55)); lg.userData.own = true; lg.renderOrder = 30; G.add(lg); }
+    if (bad.length) { var lb = segs(bad, lineMat(0xd9291c, 1, { depthTest: false })); lb.userData.own = true; lb.renderOrder = 31; G.add(lb); }
+    dirty.render = true;
+  }
+
+  // ---------------------------------------------------------------- tools registered through the API (Quick build)
+  function isCustom(id) { return !!customTools[id]; }
+  function customDef() { return customTools[sel.tool] || null; }
+  function registerTool(def) {
+    if (!def || typeof def.id !== 'string' || !def.id) return false;
+    var id = def.id;
+    if (TOOLS.some(function (T) { return T.id === id; })) { if (window.console) console.error('Brick Flyer: tool id "' + id + '" is taken'); return false; }
+    if (!uiReady) { readyCbs.push(function () { registerTool(def); }); return true; }
+    var old = customTools[id];
+    if (old) { if (old.btn && old.btn.parentNode) old.btn.parentNode.removeChild(old.btn); if (old.wrap && old.wrap.parentNode) old.wrap.parentNode.removeChild(old.wrap); }
+    else customOrder.push(id);
+    var T = { def: def, btn: null, wrap: null };
+    var b = btn('tool-' + id, 'btn tool qtool');
+    b.setAttribute('aria-pressed', 'false');
+    b.setAttribute('aria-label', def.label || id);
+    b.title = def.title || def.label || id;
+    var ic = mk('span', 'ti'); ic.setAttribute('aria-hidden', 'true');
+    if (def.icon) ic.innerHTML = def.icon;
+    if (def.icon) b.appendChild(ic);
+    b.appendChild(mk('span', 'tl', def.label || id));
+    b.addEventListener('click', function () { if (sel.tool === id) setTool('place'); else setTool(id); });
+    el.qbTools.appendChild(b);
+    T.btn = b;
+    var wrap = mk('div', 'toolpanel'); wrap.id = 'toolPanel-' + id; wrap.hidden = true;
+    if (def.panel && def.panel.nodeType === 1) wrap.appendChild(def.panel);
+    el.toolPanels.appendChild(wrap);
+    T.wrap = wrap;
+    customTools[id] = T;
+    el.qbGroup.hidden = false;
+    if (sel.tool === id) setTool(id);
+    return true;
+  }
+  function callTool(name, arg) {
+    var T = customDef(); if (!T || typeof T.def[name] !== 'function') return undefined;
+    try { return T.def[name](arg); } catch (e) { if (window.console) console.error(e); return undefined; }
+  }
+
+  // ---------------------------------------------------------------- the API other modules (shapes.js) build on
+  function freshStats() { if (dirty.stats) { dirty.stats = false; runAnalyze(); dirty.overlay = true; schedule(); } return stats; }
+  function apiEdit(fn, label) {
+    if (typeof fn !== 'function') return false;
+    if (gesture && (gesture.kind === 'stroke')) endStroke(false);
+    flushNudge();
+    var before = snapshot();
+    try { fn(state); }
+    catch (e) { restoreSnap(before); if (window.console) console.error(e); setStatus('That change could not be made.', true); return false; }
+    if (!Array.isArray(state.pieces)) state.pieces = clone(before.p);
+    state.pieces = state.pieces.filter(function (p) { return p && kind(p.k); });
+    if (state.groups != null && (typeof state.groups !== 'object' || Array.isArray(state.groups))) { if (before.g) state.groups = clone(before.g); else delete state.groups; }
+    if (!commit(before, label || 'Edit')) return false;
+    clearMoveSel();
+    buildChangedLive(); updateUndoBtns(); fixDismissed = '';
+    dirty.stats = false; runAnalyze(); dirty.overlay = true;
+    saveNow();
+    fireChange();
+    schedule();
+    return true;
+  }
+  function canPlaceAll(list, ignoreGroup) {
+    var bad = [];
+    if (!Array.isArray(list)) return { ok: false, bad: [] };
+    var base = ignoreGroup == null ? state.pieces : state.pieces.filter(function (p) { return p.g !== ignoreGroup; });
+    var O; try { O = C.occupancy(base); } catch (e) { O = null; }
+    var mine = {}, badSet = {};
+    list.forEach(function (p, n) {
+      if (!p || !kind(p.k) || p.x < 0 || p.y < 0 || p.z < 0 || p.x + p.sx > GX || p.y + p.sy > GY || p.z + p.sz > GZ) { badSet[n] = 1; return; }
+      var cells = cellsOf(p);
+      for (var c = 0; c < cells.length; c++) {
+        var q = cells[c];
+        if (q.x < 0 || q.y < 0 || q.z < 0 || q.x >= GX || q.y >= GY || q.z >= GZ) { badSet[n] = 1; continue; }
+        var key = q.x + GX * (q.y + GY * q.z);
+        if (O ? O[key] >= 0 : !C.canPlace(base, p)) badSet[n] = 1;
+        if (mine[key] != null && mine[key] !== n) { badSet[n] = 1; badSet[mine[key]] = 1; }
+        else mine[key] = n;
+      }
+    });
+    Object.keys(badSet).forEach(function (k) { bad.push(+k); });
+    bad.sort(function (a, b) { return a - b; });
+    return { ok: !bad.length, bad: bad };
+  }
+  function previewStats(list, ignoreGroup) {
+    var base = ignoreGroup == null ? state.pieces : state.pieces.filter(function (p) { return p.g !== ignoreGroup; });
+    try { return C.analyze(base.concat(Array.isArray(list) ? list : []), state); } catch (e) { if (window.console) console.error(e); return null; }
+  }
+  function setPreview(list, opts) {
+    var oldHide = previewReq ? previewReq.hide : null;
+    previewReq = Array.isArray(list) && list.length ? { list: clone(list), bad: opts && Array.isArray(opts.bad) ? opts.bad.slice() : [], hide: opts && opts.hideGroup != null ? opts.hideGroup : null } : null;
+    if ((previewReq ? previewReq.hide : null) !== oldHide) applyHidden();
+    previewDirty = true; schedule();
+  }
+  function apiPick(evt) {
+    var none = { type: null, cell: null, face: null, pieceIndex: -1, point: null };
+    if (!gl || !evt) return none;
+    if (view.layerMode) {
+      var T = layerTarget(evt.clientX, evt.clientY, 'place');
+      if (!T) return none;
+      var x = T.adj[0], z = T.adj[2], L = view.layer, i = occAt(x, L, z);
+      if (i >= 0) return { type: 'piece', cell: [x, L, z], face: [0, 1, 0], pieceIndex: i, point: T.point.slice() };
+      var b = pieceBelow(x, z);
+      if (b) return { type: 'piece', cell: [x, b.y, z], face: [0, 1, 0], pieceIndex: b.i, point: [T.point[0], b.y + 1, T.point[2]] };
+      return { type: L ? 'layer' : 'plate', cell: [x, L, z], face: [0, 1, 0], pieceIndex: -1, point: T.point.slice() };
+    }
+    var ray = rayAt(evt.clientX, evt.clientY);
+    var M = march(ray, { plate: false, layer: 0 });   // a piece under the pointer wins over the work layer floating above it
+    if (!M || M.type !== 'piece') M = march(ray, { plate: true, layer: view.layer });
+    if (!M) return none;
+    if (M.type === 'piece') return { type: 'piece', cell: M.cell.slice(), face: M.n.slice(), pieceIndex: M.idx, point: M.point.slice() };
+    return { type: M.type, cell: M.adj.slice(), face: [0, 1, 0], pieceIndex: -1, point: M.point.slice() };
+  }
+  function apiPlanePoint(evt, yLayer) {
+    if (!gl || !evt) return null;
+    return planeAt(evt.clientX, evt.clientY, +yLayer || 0);
+  }
+  var api = {
+    getState: function () { return state; },
+    getPieces: function () { return state.pieces; },
+    getStats: function () { return freshStats(); },
+    edit: apiEdit,
+    canPlaceAll: canPlaceAll,
+    setPreview: setPreview,
+    previewStats: previewStats,
+    pick: apiPick,
+    planePoint: apiPlanePoint,
+    toScreen: function (x, y, z) { return toScreen(x, y, z); },
+    requestRender: function () { dirty.render = true; schedule(); },
+    registerTool: registerTool,
+    activateTool: function (id) { if (id === sel.tool) return true; if (!isCustom(id) && !TOOLS.some(function (T) { return T.id === id; })) return false; setTool(id); return true; },
+    activeTool: function () { return sel.tool; },
+    setStatus: function (t, bad) { setStatus(t, bad); },
+    sound: function (name) { snd(name); },
+    selectedColor: function () { return sel.c; },
+    onChange: function (cb) { if (typeof cb === 'function') changeCbs.push(cb); }
+  };
+  function whenReady(cb) {
+    if (typeof cb !== 'function') return;
+    if (uiReady) { try { cb(); } catch (e) { if (window.console) console.error(e); } }
+    else readyCbs.push(cb);
   }
 
   // ---------------------------------------------------------------- analyze + stats panel
@@ -1679,7 +2503,8 @@ window.BF = window.BF || {};
     if (!s) { row('Stats', 'not ready'); el.launch.disabled = true; el.spanVal.textContent = '-'; setWhy('Stats are not ready.'); return; }
     var loose = looseList(s);
     el.spanVal.textContent = s.span > 0 ? fmt(s.span, 1) + ' m' : 'no wing';
-    var run = s.burnTime > 0 ? fmt(s.burnTime, 1) + ' s' : (s.thrust > 0 ? 'short burst' : 'no engine');
+    var rt = (s.runTime != null && isFinite(s.runTime)) ? s.runTime : s.burnTime;   // v6.2: the longest any engine runs (fuel, battery or its own)
+    var run = rt > 0 ? fmt(rt, 1) + ' s' : (s.thrust > 0 ? 'short burst' : 'no engine');
     row('Pieces', String(s.n));
     row('Loose pieces', loose.length ? String(loose.length) : 'none', loose.length ? 'bad' : 'good');
     row('Weight', fmt(s.mass, 1) + ' kg');
@@ -1687,9 +2512,24 @@ window.BF = window.BF || {};
     row('Wing shape', s.aspect > 0 ? fmt(s.aspect, 1) + (s.aspect >= 6 ? ' long' : s.aspect >= 3 ? ' medium' : ' stubby') : '-');
     row('Thrust', fmt(s.thrust, 0) + ' N');
     row('Engine run', run);
+    var nBat = 0; state.pieces.forEach(function (p) { if (p.k === 'battery') nBat++; });
+    if (nBat || s.charge > 0) row('Charge', (s.charge > 0 ? fmt(s.charge, s.charge < 10 ? 1 : 0) : '0') + ' · ' + nBat + (nBat === 1 ? ' battery' : ' batteries'));
     row('Air drag', fmt(s.cda, 2));
     row('Launch speed', fmt(s.launchSpeed, 1) + ' m/s');
 
+    // v6.2: one line per engine (stats.engines), when the core gives them
+    if (Array.isArray(s.engines) && s.engines.length) {
+      var RUNS = { fuel: 'fuel', battery: 'battery', own: 'own fuel', spring: 'rubber band' };
+      s.engines.slice(0, 6).forEach(function (en) {
+        var K = kind(en.k), v = fmt(en.thrust, 0) + ' N';
+        if (en.runs) v += ' · ' + (RUNS[en.runs] || en.runs);
+        if (en.time > 0) v += ' · ' + fmt(en.time, 1) + ' s';
+        var blocked = en.blocked > 0.05;
+        if (blocked) v += ' · ' + Math.round(en.blocked * 100) + '% blocked';
+        row(K ? K.name : en.k, v, blocked ? 'bad eng' : 'eng');
+      });
+      if (s.engines.length > 6) row('More engines', String(s.engines.length - 6), 'eng');
+    }
     el.ctrls.textContent = '';
     [['hasElevator', 'Elevator'], ['hasAileron', 'Ailerons'], ['hasRudder', 'Rudder']].forEach(function (c) {
       var on = !!s[c[0]];
@@ -1733,7 +2573,19 @@ window.BF = window.BF || {};
     if (bad) warn.unshift('Buy the ' + kind(bad).name + ' before you launch, or erase it.');
     el.warn.textContent = '';
     if (!warn.length) el.warn.appendChild(mk('li', 'ok', 'Ready to fly.'));
-    warn.forEach(function (w) { el.warn.appendChild(mk('li', /loose/i.test(w) ? 'loose' : null, w)); });
+    var lockShown = false;
+    warn.forEach(function (w) {
+      var isL = /loose/i.test(w), li = mk('li', isL ? 'loose' : null, w);
+      if (isL && loose.length && canLock() && !lockShown) {
+        lockShown = true;
+        var lb = btn('lockLooseW', 'btn sm lockbtn', 'Lock loose pieces');
+        lb.title = 'Add plates over the seams so loose pieces hold (one undo step)';
+        lb.addEventListener('click', lockLoosePieces);
+        li.appendChild(document.createTextNode(' ')); li.appendChild(lb);
+      }
+      el.warn.appendChild(li);
+    });
+    if (el.lockBtn) el.lockBtn.hidden = !(loose.length && canLock());
     var nOld = legacyPlates().length;
     if (nOld) {
       var li = mk('li', 'oldplates', nOld + (nOld === 1 ? ' old thick plate' : ' old thick plates') + ' (from an earlier version) sit 2 layers taller than new thin plates, so thin plates beside them cannot be locked. ');
@@ -1758,6 +2610,8 @@ window.BF = window.BF || {};
       : ch ? 'Fly the challenge: ' + ch.name : 'Launch your plane';
     renderMode();
     if (el.chPanel && !el.chPanel.hidden) renderChDetail();
+    updateLayerReadout();
+    renderFixBar();
     guideTick();
   }
   function setWhy(t) {
@@ -1768,13 +2622,40 @@ window.BF = window.BF || {};
 
   // ---------------------------------------------------------------- tools + selection
   function setTool(t) {
+    var was = sel.tool, prev = customDef();
+    if (t !== was) {
+      flushNudge();
+      if (prev) {   // the registered tool leaves: it cleans up, its panel goes, the normal strip comes back
+        if (gesture && gesture.kind === 'tool') gesture = null;
+        callTool('onDeactivate');
+        prev.wrap.hidden = true;
+        setPreview(null);
+      }
+      if (t !== 'move') clearMoveSel();
+      if (gesture && gesture.kind === 'move') endMove(true);
+    }
     sel.tool = t;
     TOOLS.forEach(function (T) {
       var b = $('tool-' + T.id);
       b.setAttribute('aria-pressed', String(T.id === t));
       b.classList.toggle('on', T.id === t);
     });
-    el.view3d.className = 'view3d t-' + t;
+    customOrder.forEach(function (id) {
+      var b = customTools[id].btn;
+      b.setAttribute('aria-pressed', String(id === t));
+      b.classList.toggle('on', id === t);
+    });
+    var cd = customTools[t] || null;
+    // the panel takes the strip's place at the same height, so the 3D view does not jump under the pointer
+    if (cd && el.selbar && !el.selbar.hidden && el.selbar.offsetHeight && !isNarrow()) el.toolPanels.style.minHeight = el.selbar.offsetHeight + 'px';
+    if (el.selbar) el.selbar.hidden = !!cd;
+    if (el.toolPanels) el.toolPanels.hidden = !cd;
+    if (cd) {
+      customOrder.forEach(function (id) { customTools[id].wrap.hidden = id !== t; });
+      hideHover();
+      if (t !== was || !prev) callTool('onActivate');
+    }
+    el.view3d.className = 'view3d t-' + (cd ? 'custom' : t);
     updateHintBase();
     dirty.hover = true; schedule();
   }
@@ -1821,14 +2702,29 @@ window.BF = window.BF || {};
     saveSoon();
     dirty.guides = dirty.hover = true; schedule();
   }
+  // v6.1: where the plane's middle line runs; never moves pieces
+  function setAxis(a, quiet) {
+    state.axis = a === 1 ? 1 : 0;
+    if (el.axisRow) el.axisRow.setAttribute('aria-pressed', String(state.axis === 0));
+    if (el.axisGap) el.axisGap.setAttribute('aria-pressed', String(state.axis === 1));
+    saveNow();
+    dirty.stats = dirty.guides = dirty.hover = dirty.render = true; schedule();
+    if (!quiet) {
+      fireChange();
+      setStatus(state.axis ? 'Middle line between two rows: Mirror now matches a body 2 (or 4) studs wide. Nothing moved.' : 'Middle line on a stud row: Mirror now matches a body 1 (or 3) studs wide. Nothing moved.');
+    }
+  }
   function setLayer(v) {
+    var old = view.layer;
     view.layer = clamp(v | 0, 0, GY - 1);
     el.layer.value = String(view.layer);
-    el.layerTxt.textContent = levelText(view.layer);
-    el.layerTxt.title = fmt(view.layer * CELL * LY, 2) + ' m above the plate';
-    el.layer.setAttribute('aria-valuetext', levelText(view.layer));
     el.layerBox.classList.toggle('up', view.layer > 0);
-    dirty.guides = dirty.hover = true; schedule();
+    updateLayerReadout();
+    if (view.layerMode && gl && old !== view.layer) {   // the flat view follows the layer (keeping any pan)
+      var dy = vy(view.layer) - vy(old);
+      cam.ty += dy; if (cam.anim) cam.anim.to.ty += dy;
+    }
+    dirty.guides = dirty.hover = dirty.render = true; schedule();
   }
   // one step of the build height / "Move all" up-down: one layer (a plate), or one brick with the brick step on;
   // brick steps land on whole-brick levels
@@ -2890,7 +3786,9 @@ window.BF = window.BF || {};
     el.assist.checked = state.assist !== false;
     el.mirror.setAttribute('aria-pressed', String(!!state.mirror));
     el.mirrorTxt.textContent = state.mirror ? 'on' : 'off';
+    setAxis(AX(), true);
     buildChangedLive();
+    fireChange();
     dirty.guides = true;
     resize(); schedule();
   }
@@ -2934,39 +3832,76 @@ window.BF = window.BF || {};
   function onKey(e) {
     if (el.hangar.hidden) return;
     var t = e.target, tag = t && t.tagName;
-    if (tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
-    if (tag === 'INPUT' && t.type !== 'range' && t.type !== 'checkbox') return;
     var k = e.key, low = k.length === 1 ? k.toLowerCase() : k;
     var mod = e.ctrlKey || e.metaKey;
+    var inPanel = !!(el.toolPanels && t && t.nodeType === 1 && el.toolPanels.contains(t));
+    // a registered tool hears keys first: Escape always, Enter unless a button or link has focus (it clicks it), other keys unless a form field has focus
+    if (customDef() && !mod && !e.altKey) {
+      var field = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable);
+      var native = tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY';
+      var route = k === 'Escape' || (k === 'Enter' ? !native : !field && !inPanel);
+      if (route && callTool('onKey', e) === true) { e.preventDefault(); return; }
+    }
+    if (inPanel && !mod) return;   // keys inside the tool's own panel belong to its controls
+    if (tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
+    if (tag === 'INPUT' && t.type !== 'range' && t.type !== 'checkbox') return;
     if (mod) {
       if (low === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
       else if (low === 'y' || (low === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
       return;
     }
     if (e.altKey) return;
-    if (k === 'PageUp') { e.preventDefault(); layerStep(1); return; }
-    if (k === 'PageDown') { e.preventDefault(); layerStep(-1); return; }
+    var moving = sel.tool === 'move' && moveSelValid();
+    if (k === 'PageUp' || k === 'PageDown') {
+      e.preventDefault();
+      var dir = k === 'PageUp' ? 1 : -1;
+      if (moving) nudgePiece(0, dir * (e.shiftKey ? BS : 1), 0);
+      else if (e.shiftKey && BS > 1) setLayer(dir > 0 ? (Math.floor(view.layer / BS) + 1) * BS : (Math.ceil(view.layer / BS) - 1) * BS);
+      else layerStep(dir);
+      return;
+    }
     if (e.shiftKey && k.indexOf('Arrow') === 0) {
       e.preventDefault();
       shift(k === 'ArrowLeft' ? -1 : k === 'ArrowRight' ? 1 : 0, k === 'ArrowUp' ? stepLayers() : k === 'ArrowDown' ? -stepLayers() : 0, 0);
       return;
     }
     if (tag === 'INPUT') return;
-    if (k === 'Escape' && gesture && gesture.kind === 'stroke') { endStroke(true); return; }
-    if (k === 'Escape' && el.chPanel && !el.chPanel.hidden) { closeChallenges(); return; }
+    if (k.indexOf('Arrow') === 0 && !customDef()) {
+      var dv = arrowDir(k);
+      if (moving) { e.preventDefault(); nudgePiece(dv[0], 0, dv[1]); return; }
+      if (sel.tool === 'place') {
+        e.preventDefault();
+        ghostOff.x = clamp(ghostOff.x + dv[0], -GX, GX); ghostOff.z = clamp(ghostOff.z + dv[1], -GZ, GZ);
+        dirty.hover = true; schedule();
+        if (!pointer.inside) setStatus(offText() || 'Ghost back where the pointer puts it.');
+        return;
+      }
+    }
+    if ((k === 'Delete' || k === 'Backspace') && moving) { e.preventDefault(); deleteSelected(); return; }
+    if (k === 'Escape') {
+      if (gesture && gesture.kind === 'stroke') { endStroke(true); return; }
+      if (gesture && gesture.kind === 'move') { endMove(true); return; }
+      if (el.chPanel && !el.chPanel.hidden) { closeChallenges(); return; }
+      if (ghostOff.x || ghostOff.z) { resetGhostOff(); setStatus('Ghost back where the pointer puts it.'); return; }
+      if (moveSel) { flushNudge(); clearMoveSel(); schedule(); return; }
+      if (view.layerMode) { setLayerMode(false); return; }
+      return;
+    }
     var handled = true;
     switch (low) {
       case 'b': case '1': setTool('place'); break;
       case 'e': case '2': setTool('erase'); break;
       case 'i': case '3': setTool('pick'); break;
       case 'p': case '4': setTool('paint'); break;
+      case 'm': case '5': setTool('move'); break;
       case 'r': rotate(e.shiftKey ? -1 : 1); break;
       case 'f': flip(); break;
       case '[': stepSize(-1); break;
       case ']': stepSize(1); break;
       case 'c': setColor(sel.c + (e.shiftKey ? -1 : 1)); break;
       case 'x': setMirror(!state.mirror); setStatus(state.mirror ? 'Mirror on: both sides at once.' : 'Mirror off.'); break;
-      case 'l': toggleOverlay('lift'); break;
+      case 'l': setLayerMode(!view.layerMode); break;
+      case 'u': toggleOverlay('lift'); break;
       case 'd': toggleOverlay('drag'); break;
       case 'k': toggleOverlay('weak'); break;
       case 'j': toggleOverlay('joints'); break;
@@ -3002,8 +3937,12 @@ window.BF = window.BF || {};
      'balMark', 'balNow', 'sideMark', 'sideNow', 'warn', 'rampShop', 'engineShop', 'slots', 'examples', 'assist', 'resetAll',
      'viewFront', 'viewSide', 'viewTop', 'view3dBtn', 'viewFit', 'showJoints', 'launchWhy', 'forecast', 'legLoose', 'legJoint', 'palTabs', 'palTitle',
      'medalsBtn', 'medalCount', 'guideBtn', 'soundBtn', 'modeBox', 'chPanel', 'chList', 'chDetail', 'chTotal', 'chClose', 'coach', 'coachStep',
-     'coachTitle', 'coachText', 'coachBtns', 'coachSkip', 'gfxBox', 'layerStep', 'vlabels'
+     'coachTitle', 'coachText', 'coachBtns', 'coachSkip', 'gfxBox', 'layerStep', 'vlabels',
+     'layerMode', 'layerBack', 'layerInfo', 'axisRow', 'axisGap', 'lockBtn', 'fixBar', 'fixTxt', 'fixBtn', 'fixClose', 'qbGroup', 'qbTools', 'toolPanels', 'selbar'
     ].forEach(function (id) { el[id] = $(id); });
+    // older page without the v6 containers: make them so tools can still register
+    if (!el.qbTools) { el.qbGroup = mk('div', 'seg qb'); el.qbGroup.hidden = true; el.qbTools = mk('span', 'seg'); el.qbGroup.appendChild(el.qbTools); el.tools.parentNode.insertBefore(el.qbGroup, el.tools.nextSibling); }
+    if (!el.toolPanels) { el.toolPanels = mk('div', 'toolpanels'); el.toolPanels.hidden = true; el.selbar.parentNode.appendChild(el.toolPanels); }
     el.launchLt = el.launch.querySelector('.lt');
     if (!el.vlabels) { el.vlabels = mk('div', 'vlabels'); $('viewWrap').appendChild(el.vlabels); }
     el.wrap = $('viewWrap');
@@ -3030,7 +3969,12 @@ window.BF = window.BF || {};
       v.addEventListener('pointercancel', onCancel);
       v.addEventListener('lostpointercapture', function (e) {
         if (e.pointerType === 'touch') return;
-        if (gesture && gesture.id === e.pointerId) { if (gesture.kind === 'stroke') endStroke(false); gesture = null; v.classList.remove('orbiting'); }
+        if (gesture && gesture.id === e.pointerId) {
+          if (gesture.kind === 'stroke') endStroke(false);
+          else if (gesture.kind === 'move') { endMove(false); return; }
+          else if (gesture.kind === 'tool') callTool('onPointerUp', e);
+          gesture = null; v.classList.remove('orbiting');
+        }
       });
       v.addEventListener('pointerleave', onLeave);
       v.addEventListener('contextmenu', function (e) { e.preventDefault(); });
@@ -3052,6 +3996,13 @@ window.BF = window.BF || {};
     el.showWeak.addEventListener('click', function () { toggleOverlay('weak'); });
     if (el.showJoints) el.showJoints.addEventListener('click', function () { toggleOverlay('joints'); });
     if (el.viewFit) el.viewFit.addEventListener('click', function () { fitView(false); });
+    if (el.layerMode) el.layerMode.addEventListener('click', function () { setLayerMode(!view.layerMode); });
+    if (el.axisRow) el.axisRow.addEventListener('click', function () { if (AX() !== 0) setAxis(0); });
+    if (el.axisGap) el.axisGap.addEventListener('click', function () { if (AX() !== 1) setAxis(1); });
+    if (el.layerBack) el.layerBack.addEventListener('click', function () { setLayerMode(false); });
+    if (el.lockBtn) el.lockBtn.addEventListener('click', lockLoosePieces);
+    if (el.fixBtn) el.fixBtn.addEventListener('click', function () { var f = el.fixBar._f; if (f) f.fn(); });
+    if (el.fixClose) el.fixClose.addEventListener('click', function () { var f = el.fixBar._f; if (f) fixDismissed = f.id.split(':')[0]; el.fixBar.hidden = true; });
     el.flip.addEventListener('click', flip);
     el.launch.addEventListener('click', launch);
     el.clear.addEventListener('click', clearAll);
@@ -3109,6 +4060,10 @@ window.BF = window.BF || {};
     if (typeof state.tutorialStep === 'number' && isFinite(state.tutorialStep)) guideGo(state.tutorialStep | 0);
     else if (!(state.flights > 0) && !state.tutorial) guideOffer(false);
     frame(performance.now());
+    // v6: other modules (shapes.js) that waited for the hangar
+    uiReady = true;
+    var q = readyCbs; readyCbs = [];
+    q.forEach(function (cb) { try { cb(); } catch (e) { if (window.console) console.error(e); } });
   }
 
   // screen position of a point in grid units: x, z cells and y LAYERS (for tests and tooltips)
@@ -3121,6 +4076,8 @@ window.BF = window.BF || {};
 
   BF.ui = {
     init: init,
+    whenReady: whenReady,
+    api: api,
     refresh: function () { if (state) refreshAll(); },
     getState: function () { return state; },
     getStats: function () { return stats; },
@@ -3133,7 +4090,13 @@ window.BF = window.BF || {};
     _selK: function () { return sel.k; },
     _selR: function () { return curRot(); },
     _guide: function () { return { on: guide.on, mode: guide.mode, step: guide.step, id: guide.on ? GUIDE[guide.step].id : null, n: GUIDE.length }; },
-    _ly: function () { return { LY: LY, BS: BS, layer: view.layer, brickStep: !!view.brickStep }; },
+    _ly: function () { return { LY: LY, BS: BS, layer: view.layer, brickStep: !!view.brickStep, layerMode: view.layerMode }; },
+    _moveSel: function () { return moveSelValid() ? { i: moveSel.i, j: moveSel.j } : null; },
+    _ghostOff: function () { return { x: ghostOff.x, z: ghostOff.z }; },
+    _fix: function () { var f = el.fixBar && !el.fixBar.hidden ? el.fixBar._f : null; return f ? { text: f.text, label: f.label } : null; },
+    _preview: function () { return gl ? { n: gl.preview.children.length, req: previewReq ? previewReq.list.length : 0 } : null; },
+    _hidden: function () { return view.layerMode ? Object.keys(layerHidden()).map(Number) : []; },
+    _flash: function () { return !!flash; },
     _pr: function () { return gl ? gl.renderer.getPixelRatio() : null; },
     _dbg: dbg,
     _ready: false

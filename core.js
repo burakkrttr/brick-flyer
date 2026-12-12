@@ -36,6 +36,7 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
   var CDX = 0.9;          // cross-flow drag of the body sides / top / bottom
   var T_MAX = 360;        // flight time cap (s)
   var BALLOON_LIFE = 35, RUBBER_TIME = 7, ROCKET_TIME = 2.5, FUEL_KG = 0.5, MIN_MASS = 0.2;
+  var BOOST_TIME = 7.5, RAM_V = 40, RAM_FULL = 70, CHARGE_UNITS = { 1: 6, 2: 13, 4: 28 };   // v6.2: booster burn (s), ramjet light-up and full-power air speed (m/s), battery charge by cells
   var V_THICK = 100;      // above this the air fights back hard
   var SUB = 480;          // physics substep rate (Hz)
   var MASS_K = 1.5;       // global weight scale (sets how fast planes fly)
@@ -112,6 +113,19 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
       'Huge thrust, drinks fuel. Needs fuel tanks and open air behind.'),
     rocket: K('rocket', 'Rocket', 'Engines', [[3,1,1]], false, false, false, 800, true,
       'A 2.5 second kick with its own fuel. Needs open air behind.'),
+    // v6.2 engines
+    electric: K('electric', 'Electric motor', 'Engines', [[2,1,1]], false, false, false, 80, true,
+      'A quiet, light propeller motor with a steady, modest pull. Runs only on battery packs, never on fuel. Needs open air ahead.'),
+    pusher: K('pusher', 'Pusher propeller', 'Engines', [[2,1,1]], false, false, false, 200, true,
+      'A propeller that pushes from the back: it wants open air behind it, so the nose can stay sleek. Needs fuel tanks.'),
+    fan: K('fan', 'Ducted fan', 'Engines', [[2,1,2]], false, false, false, 380, true,
+      'A fan inside a duct: works even when boxed in by other pieces. Medium thrust, thirstier than a propeller. Needs fuel tanks.'),
+    booster: K('booster', 'Booster', 'Engines', [[4,1,1]], false, false, false, 650, true,
+      'A long solid booster: less kick than a rocket but it burns three times as long, with its own fuel. Once lit it cannot be switched off. Heavy.'),
+    ramjet: K('ramjet', 'Ramjet', 'Engines', [[3,1,1]], false, false, false, 1300, true,
+      'Almost no thrust below 144 km/h, strong and light above it. Light it with a high ramp, a dive or a rocket. Needs fuel and open air ahead and behind.'),
+    battery: K('battery', 'Battery pack', 'Gear', [[1,1,1],[2,1,1],[2,1,2]], true, false, false, 0, false,
+      'Power for electric motors. Heavy, and it does not get lighter as it drains.'),
     fuel: K('fuel', 'Fuel tank', 'Gear', [[1,1,1],[2,1,1],[2,1,2],[3,1,1]], true, false, false, 0, false,
       'Fuel for propellers, turboprops and jets. Heavy when full: keep it near the balance point.'),
     wheel: K('wheel', 'Wheel', 'Gear', [[1,1,1]], false, false, false, 0, false,
@@ -138,7 +152,7 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
   // the table above lists heights in bricks; the grid counts layers (3 per brick). Thin kinds are one layer.
   Object.keys(KINDS).forEach(function (k) { if (!THIN[k]) KINDS[k].sizes = KINDS[k].sizes.map(function (s) { return [s[0], s[1] * 3, s[2]]; }); });
   var KIND_ORDER = ['brick','foam','metal','glass','slope','curve','round','cone','cyl','corner','arch','plate','wedge','fin','ctrl','rudder',
-    'sidestud','bracket','hinge','strut','brace','rubber','prop','turbo','radial','jet','rocket','fuel','wheel','gear','spring','chute','balloon',
+    'sidestud','bracket','hinge','strut','brace','rubber','electric','prop','pusher','fan','turbo','booster','rocket','radial','ramjet','jet','fuel','battery','wheel','gear','spring','chute','balloon',
     'window','tile','antenna','pilot','lamp'];
 
   // physical numbers: m kg per cell (mp per piece), fc/rc front/rear face drag, xf cross-flow factor
@@ -157,6 +171,12 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     radial: { mp: 9, fc: 0.85, rc: 0.2, thrust: 360, burn: 1.7, look: 1 },
     jet: { mp: 14, fc: 0.35, rc: 0.12, thrust: 600, burn: 1.6, look: -1 },
     rocket: { mp: 8, fc: 0.3, rc: 0.12, thrust: 1600, look: -1 },
+    electric: { mp: 1.6, fc: 0.45, rc: 0.15, thrust: 60, drain: 0.75, look: 1 },
+    pusher: { mp: 3, fc: 0.35, rc: 0.5, thrust: 95, burn: 0.8, look: -1 },
+    fan: { mp: 5, fc: 0.4, rc: 0.15, thrust: 150, burn: 1.5, look: 0 },
+    booster: { mp: 14, fc: 0.3, rc: 0.12, thrust: 220, look: -1 },
+    ramjet: { mp: 5, fc: 0.25, rc: 0.12, thrust: 700, burn: 2.2, look: 2 },
+    battery: { m: 2.5, fc: 1.0, rc: 0.2 },
     fuel: { m: 0.4, fc: 1.0, rc: 0.2 }, wheel: { m: 0.8, fc: 0.5, rc: 0.1 }, gear: { m: 0.45, fc: 0.35, rc: 0.1, xf: 0.4 },
     spring: { m: 1.5, fc: 0.9, rc: 0.2 }, chute: { m: 0.8, fc: 0.8, rc: 0.2 }, balloon: { mp: 1.6, fc: 0.45, rc: 0.08, lift: 45 },
     window: { m: 0.9, fc: 1.0, rc: 0.2 }, tile: { m: 0.3, fc: 0.1, rc: 0.05, xf: 0.5 }, antenna: { m: 0.02, fc: 0.02, rc: 0.01 },
@@ -198,9 +218,11 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
   function validPiece(p) { return shapeOk(p) && inside(p); }
   function normPiece(p) {
     var d = KINDS[p.k];
-    return { k: p.k, x: p.x, y: p.y, z: p.z, sx: p.sx, sy: p.sy, sz: p.sz,
+    var q = { k: p.k, x: p.x, y: p.y, z: p.z, sx: p.sx, sy: p.sy, sz: p.sz,
       r: d.turn ? ((p.r | 0) % d.rot) : 0, u: d.flip && p.u === 1 ? 1 : 0,
       c: d.colorable ? clamp(p.c | 0, 0, COLORS.length - 1) : 0 };
+    if (typeof p.g === 'string' && p.g && p.g.length <= 40) q.g = p.g;   // v6 quick-build group tag
+    return q;
   }
 
   /* ---------------- shapes: which cells of the box a piece fills ---------------- */
@@ -303,11 +325,18 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     if (k === 'brace') return (r & 1) ^ 1;
     return r === 1 ? 3 : r === 3 ? 1 : r;
   }
-  function mirrorPiece(p) {
+  // axis (v6.1): 0 = the middle is the stud row z = CZ, 1 = the line between rows CZ and CZ+1
+  function axisOf(a) { return a === 1 || a === '1' ? 1 : 0; }
+  function axisZ(state) { return CZ + 0.5 + 0.5 * axisOf(state && state.axis); }
+  // kinds whose turned forms r=1 and r=3 are the same shape: a centred one is its own mirror
+  var NONDIR = { brick: 1, foam: 1, metal: 1, glass: 1, plate: 1, tile: 1, fuel: 1, window: 1, sidestud: 1, hinge: 1, arch: 1, battery: 1 };
+  function mirrorPiece(p, axis) {
     if (!p) return null;
-    var z2 = 2 * CZ + 1 - p.z - p.sz, r = p.r | 0, r2 = mirrorR(p.k, r);
-    if (z2 === p.z && r2 === r) return null;
-    return { k: p.k, x: p.x, y: p.y, z: z2, sx: p.sx, sy: p.sy, sz: p.sz, r: r2, u: p.u | 0, c: p.c | 0 };
+    var z2 = 2 * CZ + 1 + axisOf(axis) - p.z - p.sz, r = p.r | 0, r2 = mirrorR(p.k, r);
+    if (z2 === p.z && (r2 === r || NONDIR[p.k])) return null;
+    var m = { k: p.k, x: p.x, y: p.y, z: z2, sx: p.sx, sy: p.sy, sz: p.sz, r: r2, u: p.u | 0, c: p.c | 0 };
+    if (typeof p.g === 'string') m.g = p.g;
+    return m;
   }
   function copyPieces(ps) { return ps.map(function (p) { return normPiece(p); }); }
   function cleanPieces(arr) {
@@ -755,7 +784,7 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
   function defaultState() {
     return { v: 4, coins: 0, best: 0, ramp: 0, owned: ['rubber'], pieces: copyPieces(TEMPLATES[0].pieces),
       slots: [null, null, null, null], mirror: true, assist: true, flights: 0, weather: rollWeather({ flights: 0 }),
-      challenge: null, medals: {}, medalBest: {}, sound: true, gfx: 'auto' };
+      challenge: null, medals: {}, medalBest: {}, sound: true, gfx: 'auto', axis: 0, groups: {} };
   }
   // v3 saves count heights in bricks: every piece (all kinds) goes to layers; thin kinds become legacy thick ones (sy = 3)
   function migratePieces(arr) {
@@ -768,7 +797,7 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     });
   }
   var KNOWN = { v: 1, coins: 1, best: 1, ramp: 1, owned: 1, pieces: 1, slots: 1, mirror: 1, assist: 1, flights: 1, weather: 1,
-    challenge: 1, medals: 1, medalBest: 1, sound: 1, gfx: 1, tutorial: 1 };
+    challenge: 1, medals: 1, medalBest: 1, sound: 1, gfx: 1, tutorial: 1, groups: 1, axis: 1 };
   function sanitize(s) {
     var d = defaultState();
     if (!s || typeof s !== 'object' || Array.isArray(s)) return d;
@@ -803,6 +832,18 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     });
     o.sound = typeof s.sound === 'boolean' ? s.sound : true;
     o.gfx = s.gfx === 'low' || s.gfx === 'high' ? s.gfx : 'auto';
+    o.axis = axisOf(s.axis);
+    // quick-build groups: { [g]: { type, params } }, kept when the type is known and the record is small and plain
+    if (s.groups && typeof s.groups === 'object' && !Array.isArray(s.groups)) {
+      var gr = {}, ng = 0;
+      Object.keys(s.groups).forEach(function (g) {
+        var e = s.groups[g];
+        if (ng >= 200 || g.length > 40 || !e || typeof e !== 'object' || !SHAPES.hasOwnProperty(e.type)) return;
+        var pr = {}; try { var js = JSON.stringify(e.params && typeof e.params === 'object' ? e.params : {}); if (js.length < 2000) pr = JSON.parse(js); } catch (er) { pr = {}; }
+        gr[g] = { type: e.type, params: pr }; ng++;
+      });
+      o.groups = gr;
+    }
     if (s.tutorial != null) {   // the guide's own field (Agent C): 'done' | 'skipped' | a step in progress; kept as long as it is small and plain
       var tu = s.tutorial;
       if (typeof tu === 'string') o.tutorial = tu.slice(0, 40);
@@ -903,7 +944,8 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     var R = rampOf(state);
     var st = { n: 0, canFly: false, mass: 0, com: { x: GX / 2, y: GY / 2, z: ZC }, lift: null, margin: null, sideBalance: 0,
       wingArea: 0, span: 0, aspect: 0, thrust: 0, fuel: 0, burnTime: 0, cda: 0, launchSpeed: 0, bottom: 0,
-      hasElevator: false, hasAileron: false, hasRudder: false, warnings: [], surfaces: [], dragCells: [], weak: [], loose: [], joints: [] };
+      hasElevator: false, hasAileron: false, hasRudder: false, warnings: [], surfaces: [], dragCells: [], weak: [], loose: [], joints: [],
+      charge: 0, runTime: 0, engines: [] };
     var occ = _occ, typ = _typ, x, y, z, i, c, j, t;
     var idx = fillOcc(ps, occ);
     st.n = idx.length;
@@ -937,7 +979,8 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     var com = { x: (S1[0] + FS1[0]) / Mt / CELL, y: (S1[1] + FS1[1]) / Mt / LAYER, z: (S1[2] + FS1[2]) / Mt / CELL };
     st.mass = Math.round(Mt * 10) / 10;
     st.com = com;
-    st.sideBalance = Math.round((com.z - ZC) * 100) / 100;
+    // v6.1: left/right is judged about the plane's own balance point, never the grid's centre row; mid = its middle line (snapped to half cells)
+    var mid = Math.round(com.z * 2) / 2, midOff = (mid % 1) ? 1 : 0.5;
     st.fuel = fuelU;
     st.bottom = Math.round((com.y - minY) * LAYER * 100) / 100;
 
@@ -1040,7 +1083,7 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
       var cp3 = comps[ci];
       var bsp = (cp3.zmax - cp3.zmin + 1) * CELL, Sp = (cp3.top + cp3.nb) * CA, ar = bsp * bsp / Sp;
       cp3.span = bsp; cp3.ar = ar; cp3.a = liftSlope(ar); cp3.k = 1 / (Math.PI * OSW * Math.max(ar, 0.3)); cp3.as = stallA(ar);
-      halfSpan = Math.max(halfSpan, cp3.zmax + 1 - ZC, ZC - cp3.zmin);
+      halfSpan = Math.max(halfSpan, cp3.zmax + 1 - com.z, com.z - cp3.zmin);
       for (j = 0; j < cp3.cells.length; j++) {
         c = cp3.cells[j]; x = c % GX; z = (c / SL) | 0; y = ((c / GX) | 0) % GY;
         var pi = occ[c], pp = ps[pi];
@@ -1055,7 +1098,7 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
         while (xf + 1 < GX && typ[c + (xf + 1 - x)] === 2) xf++;
         while (xb - 1 >= 0 && typ[c - (x - xb + 1)] === 2) xb--;
         var L = xf - xb + 1;
-        var dzc = z - CZ, chn = dzc === 0 ? 0 : (dzc > 0 ? 1 : -1) * (1 + (((Math.abs(dzc) - 1) / CH) | 0));   // chunks mirror about the centreline
+        var dzc = z + 0.5 - mid, chn = Math.abs(dzc) < 0.25 ? 0 : (dzc > 0 ? 1 : -1) * (1 + (((Math.abs(dzc) - midOff) / CH) | 0));   // chunks mirror about the plane's middle line
         var key = pi * 64 + 32 + chn, el = elMap[key];
         if (!el) {
           el = elMap[key] = { pi: pi, comp: ci, A: 0, x: 0, y: 0, z: 0, w: 0, ctrl: pp.k === 'ctrl', psg: 0, rsg: 0, wake: 0, vs: V_FLUTTER, brk: pi, links: null };
@@ -1078,7 +1121,7 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
       var cp4 = comps[el.comp]; el.a = cp4.a; el.k = cp4.k; el.as = cp4.as;
       wingArea += el.A;
     });
-    comps.forEach(function (cp5) { if (cp5.area > 0) { cp5.xc = cp5.ax / cp5.area; cp5.zc = cp5.az / cp5.area; } else { cp5.xc = cp5.xmin; cp5.zc = ZC; }
+    comps.forEach(function (cp5) { if (cp5.area > 0) { cp5.xc = cp5.ax / cp5.area; cp5.zc = cp5.az / cp5.area; } else { cp5.xc = cp5.xmin; cp5.zc = com.z; }
       if (!mainComp || cp5.area * cp5.a > mainComp.area * mainComp.a) mainComp = cp5; });
     // wake: how much lifting area flies ahead of each component, near its height and span
     comps.forEach(function (cj) {
@@ -1094,13 +1137,13 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     hEls.forEach(function (el) { el.wake = comps[el.comp].wake; });
 
     /* wing strength from the joints */
-    var strength = wingStrength(ps, idx, inBody, J, areaZ, com, NP);
+    var strength = wingStrength(ps, idx, inBody, J, areaZ, com, NP, mid);
     var minSnap = Infinity, weakPieces = {};
     hEls.forEach(function (el) {
       el.vs = Math.min(V_FLUTTER, strength.vs[el.pi]); el.brk = strength.brk[el.pi] >= 0 ? strength.brk[el.pi] : el.pi;
-      if (el.z < ZC) el.vs *= 0.985;   // no two sides are built exactly alike: the left one gives way first
+      if (el.vs < WEAK_V) weakPieces[el.pi] = 1;   // judged before the tie-break below, so a symmetric plane shows symmetric weak spots
+      if (el.z < mid - 0.01) el.vs *= 0.985;   // no two sides are built exactly alike: the left one gives way first
       if (el.vs < minSnap) minSnap = el.vs;
-      if (el.vs < WEAK_V) weakPieces[el.pi] = 1;
     });
     var weak = [];
     Object.keys(weakPieces).forEach(function (k) { var wp = ps[+k], wc = cellsOf(wp, []); wc.forEach(function (cc2) { weak.push({ x: cc2 % GX, y: ((cc2 / GX) | 0) % GY, z: (cc2 / SL) | 0 }); }); });
@@ -1110,7 +1153,7 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     hEls.forEach(function (el) { if (el.ctrl) (ctrlPieces[el.pi] = ctrlPieces[el.pi] || []).push(el); });
     var roleOf = {};
     Object.keys(ctrlPieces).forEach(function (k) {
-      var p = ps[+k], els = ctrlPieces[k], dz = p.z + p.sz / 2 - ZC;
+      var p = ps[+k], els = ctrlPieces[k], dz = p.z + p.sz / 2 - com.z;
       var ax = 0, aw = 0; els.forEach(function (e) { ax += e.x * e.A; aw += e.A; });
       var rx = (aw > 0 ? ax / aw : p.x + 0.5) - com.x;
       if (Math.abs(dz) >= Math.max(3, 0.4 * H)) {
@@ -1261,7 +1304,8 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     st.cda = Math.round((bodyCda + CD0 * (wingArea + finA)) * 1000) / 1000;
 
     /* engines */
-    var engines = [], fuelBurn = 0, rubberN = 0, rocketT = 0, blockedProp = 0, blockedJet = 0, unowned = {};
+    var engines = [], fuelBurn = 0, rubberN = 0, rocketT = 0, blockedProp = 0, blockedJet = 0, unowned = {}, drain = 0, chargeU = 0, batteries = 0, boostT = 0, ramjets = 0, blockedPush = 0, elecN = 0, kickers = 0;
+    for (i = 0; i < idx.length; i++) if (ps[idx[i]].k === 'battery') { batteries++; chargeU += CHARGE_UNITS[Math.round(cellCount(ps[idx[i]]) * LY)] || 0; }
     var BLOCK = [0.25, 0.55, 0.8, 0.93];
     var balloons = [], springs = 0, chutes = 0, wheels = 0, wheelHigh = 0, pilots = [];
     for (i = 0; i < idx.length; i++) {
@@ -1274,30 +1318,45 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
       if (!dk.isEngine) continue;
       if (!ownsKind(state, pe.k)) { unowned[dk.name] = 1; continue; }
       var ph = PHYS[pe.k], effSum = 0, nf = 0;
-      for (var ez = pe.z; ez < pe.z + pe.sz; ez++) for (var ey = pe.y; ey < pe.y + pe.sy; ey++) {
+      // free air: ahead (look 1), behind (-1), both (2, a ramjet's intake and nozzle) or none needed (0, a ducted fan)
+      var looks = ph.look === 2 ? [1, -1] : ph.look ? [ph.look] : [];
+      for (var lq = 0; lq < looks.length; lq++) for (var ez = pe.z; ez < pe.z + pe.sz; ez++) for (var ey = pe.y; ey < pe.y + pe.sy; ey++) {
         var e1 = 1;
         for (var kk = 0; kk < 4; kk++) {
-          var xx = ph.look > 0 ? pe.x + pe.sx + kk : pe.x - 1 - kk;
+          var xx = looks[lq] > 0 ? pe.x + pe.sx + kk : pe.x - 1 - kk;
           if (O(xx, ey, ez) >= 0) { e1 = BLOCK[kk]; break; }
         }
         effSum += e1; nf++;
       }
-      var eff = effSum / nf;
-      if (eff < 0.7) { if (ph.look > 0) blockedProp++; else blockedJet++; }
-      engines.push({ pi: idx[i], k: pe.k, x: pe.x + pe.sx / 2, y: pe.y + pe.sy / 2, z: pe.z + pe.sz / 2, th: ph.thrust * MASS_K * eff, burn: ph.burn || 0 });
+      var eff = nf ? effSum / nf : 1;
+      if (eff < 0.7) { if (pe.k === 'pusher') blockedPush++; else if (ph.look > 0 || ph.look === 2) blockedProp++; else blockedJet++; }
+      var runs = pe.k === 'rubber' ? 'spring' : pe.k === 'electric' ? 'battery' : (pe.k === 'rocket' || pe.k === 'booster') ? 'own' : 'fuel';
+      engines.push({ pi: idx[i], k: pe.k, x: pe.x + pe.sx / 2, y: pe.y + pe.sy / 2, z: pe.z + pe.sz / 2, th: ph.thrust * MASS_K * eff, burn: ph.burn || 0, drain: ph.drain || 0, runs: runs, eff: eff });
       if (pe.k === 'rubber') rubberN++;
-      if (pe.k === 'rocket') rocketT = ROCKET_TIME;
+      if (pe.k === 'rocket') { rocketT = ROCKET_TIME; kickers++; }
+      if (pe.k === 'booster') { boostT = BOOST_TIME; kickers++; }
+      if (pe.k === 'ramjet') ramjets++;
+      if (pe.k === 'electric') { elecN++; drain += ph.drain; }
       if (ph.burn) fuelBurn += ph.burn;
     }
     var rubberScale = rubberN > 0 ? Math.pow(rubberN, 0.6) / rubberN : 1;
     var thrust = 0;
-    engines.forEach(function (e) { if (e.k === 'rubber') e.th *= rubberScale; if (e.burn && !fuelU) return; thrust += e.th; });
+    engines.forEach(function (e) { if (e.k === 'rubber') e.th *= rubberScale; if ((e.burn && !fuelU) || (e.drain && !chargeU) || e.k === 'ramjet') return; thrust += e.th; });
     st.thrust = Math.round(thrust);
     var bt = 0;
     if (fuelBurn > 0 && fuelU > 0) bt = fuelU / fuelBurn;
     if (rubberN) bt = Math.max(bt, RUBBER_TIME);
     if (rocketT) bt = Math.max(bt, rocketT);
     st.burnTime = Math.round(bt * 10) / 10;
+    // v6.2: battery charge, every engine with what it runs on and for how long, and the longest run
+    st.charge = chargeU;
+    var tFuel = fuelBurn > 0 ? fuelU / fuelBurn : 0, tBat = drain > 0 ? chargeU / drain : 0, rt = 0;
+    st.engines = engines.map(function (e) {
+      var tm = e.runs === 'spring' ? RUBBER_TIME : e.runs === 'battery' ? tBat : e.runs === 'own' ? (e.k === 'rocket' ? ROCKET_TIME : BOOST_TIME) : tFuel;
+      if (tm > rt) rt = tm;
+      return { i: e.pi, k: e.k, thrust: e.k === 'ramjet' ? 0 : Math.round(e.th), blocked: Math.round((1 - e.eff) * 100) / 100, runs: e.runs, time: Math.round(tm * 10) / 10 };
+    });
+    st.runTime = Math.round(rt * 10) / 10;
     var mk = clamp(Math.pow(40 * MASS_K / Mt, 0.2), 0.6, 1.15);
     st.launchSpeed = Math.round((R.v * mk + 2.5 * Math.min(4, springs)) * 10) / 10;
 
@@ -1307,7 +1366,8 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     var clBest = clamp(Math.sqrt(parasite / mainK), 0.25, 0.55 * mainA * mainAs);
     var vBest = wingArea > 0 ? clamp(Math.sqrt(2 * Mt * G / (RHO * wingArea * clBest)), 4, 60) : 15;
     var ldBest = clBest / (parasite + mainK * clBest * clBest);
-    var liftZ = st.lift ? st.lift.z : ZC;
+    var liftZ = st.lift ? st.lift.z : com.z;
+    st.sideBalance = st.lift ? Math.round((com.z - liftZ) * 100) / 100 : 0;
 
     /* warnings */
     var W = st.warnings, nl = st.loose.length;
@@ -1329,7 +1389,9 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
       if (!st.hasElevator) W.push('No elevator: Up and Down will be weak. Add control plates at the tail, near the middle.');
       if (minSnap < WEAK_V) W.push('A wing joint is weak: it will snap above ' + Math.round(minSnap * 3.6) + ' km/h. Overlap the plates further across the joint, add a second layer, or a strut or brace.');
     }
-    if (Math.abs(com.z - ZC) > 0.3 || (st.lift && Math.abs(liftZ - com.z) > 0.3))
+    // lopsided: the lift centre is beside the balance point, or one wing reaches much further out than the other
+    var tipL = 0, tipR = 0; comps.forEach(function (cp7) { if (cp7.area > 0.2) { tipR = Math.max(tipR, cp7.zmax + 1 - com.z); tipL = Math.max(tipL, com.z - cp7.zmin); } });
+    if ((st.lift && Math.abs(liftZ - com.z) > 0.3) || Math.abs(tipR - tipL) > 1.5)
       W.push('Lopsided: the left and right sides are not balanced, so it will roll and spiral. Use mirror mode or even out the sides.');
     if (buried >= 3) W.push('Some plates are buried between other pieces and make no lift.');
     if (frontTot >= 2 && flatFront / frontTot > 0.6) W.push('Flat front: slopes or round caps facing forward cut air drag a lot.');
@@ -1338,6 +1400,10 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     if (fuelU && !fuelBurn) W.push('Fuel tanks with no fuel engine are just dead weight.');
     if (blockedProp) W.push('A propeller has pieces right in front of it and loses pull. Leave open air ahead of it.');
     if (blockedJet) W.push('A jet or rocket has pieces right behind it and loses thrust. Leave open air behind it.');
+    if (blockedPush) W.push('A pusher propeller has pieces right behind it and loses pull. Leave open air behind it.');
+    if (elecN && !chargeU) W.push('The electric motor needs a battery pack: add one near the balance point.');
+    if (batteries && !elecN) W.push('Battery packs with no electric motor are just dead weight.');
+    if (ramjets && !kickers && st.launchSpeed < RAM_V) W.push('A ramjet only lights above ' + Math.round(RAM_V * 3.6) + ' km/h and this ramp launches at ' + Math.round(st.launchSpeed * 3.6) + ' km/h: add a rocket or booster, use a higher ramp, or dive to light it.');
     if (rubberN > 3) W.push('Extra rubber motors share one winding: each one adds less.');
     if (springs > 4) W.push('Only 4 launch springs count; the rest are dead weight.');
     if (wheelHigh) W.push('Wheels only help on the very bottom of the plane.');
@@ -1349,7 +1415,7 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     var boxes = []; for (i = 0; i < idx.length; i++) { var bp = ps[idx[i]]; boxes.push([idx[i], bp.x, bp.y, bp.z, bp.sx, bp.sy, bp.sz]); }
     var jpairs = []; for (j = 0; j < NJ; j++) jpairs.push(J.a[j], J.b[j]);
     st._ = { M: M, S1: S1, S2: S2, FM: FM, FS1: FS1, FS2: FS2, tanks: tanks, pm: pm, pmom: pmom, hEls: hEls, fEls: fEls, sideEls: sideEls, vertEls: vertEls,
-      bodyCda: bodyCda, dragC: dragC, engines: engines, fuelBurn: fuelBurn, springs: springs, chutes: Math.min(3, chutes), wheels: wheels,
+      bodyCda: bodyCda, dragC: dragC, engines: engines, fuelBurn: fuelBurn, drain: drain, springs: springs, chutes: Math.min(3, chutes), wheels: wheels,
       balloons: balloons, foamFront: foamList, boxes: boxes, dTrim: dTrim, kElev: kElev, vBest: vBest, gGlide: -Math.atan(1 / Math.max(ldBest, 1.5)),
       ldBest: ldBest, mainAs: mainAs, margin: st.margin, idx: idx, jpairs: jpairs, sub: strength.sub, pilots: pilots,
       halfSpanM: Math.max(0.5, halfSpan * CELL), comFull: com, snapMin: minSnap, ail: st.hasAileron,
@@ -1363,7 +1429,7 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
      resisting with its distance from that edge (so long overlaps, second layers, struts far out and braces count most).
      S snaps above KS * sqrt(holding / lift moment) m/s of air speed. Braces count as a direct link between the pieces at their ends. */
   var _hist = new Float64Array(0);
-  function wingStrength(ps, idx, inBody, J, areaZ, com, NP) {
+  function wingStrength(ps, idx, inBody, J, areaZ, com, NP, mid) {
     var vs = new Float64Array(NP).fill(V_FLUTTER * 4), brk = new Int32Array(NP).fill(-1), subOf = {};
     var NJ = J.a.length, j, i, k;
     // strength links: every joint not touching a brace, plus one link per brace between the pieces at its two ends
@@ -1394,10 +1460,11 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     var adjL = new Int32Array(2 * NL), fillp = st0.slice(0, NP);
     for (k = 0; k < NL; k++) { adjL[fillp[la[k]]++] = k; adjL[fillp[lb[k]]++] = k; }
     // roots: body pieces whose box crosses the balance point's column
-    var zc = Math.floor(com.z), roots = [], bestR = -1, bestD = 1e9;
+    // roots: pieces that straddle the plane's middle line (on a row: cross that row; between rows: cross the line)
+    var roots = [], bestR = -1, bestD = 1e9;
     for (i = 0; i < idx.length; i++) {
       var p = ps[idx[i]]; if (!inBody[idx[i]] || isBrace[idx[i]]) continue;
-      if (p.z <= zc && zc < p.z + p.sz) roots.push(idx[i]);
+      if (p.z < mid && mid < p.z + p.sz) roots.push(idx[i]);
       var d = Math.abs(p.z + p.sz / 2 - com.z) + 0.3 * Math.abs(p.x + p.sx / 2 - com.x);
       if (d < bestD) { bestD = d; bestR = idx[i]; }
     }
@@ -1569,7 +1636,7 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
       if (!state.weather) { wth.wind.x = 0; wth.gust = 0; }
     }
     var f = { x: 0, y: R.h, z: 0, vx: 0, vy: 0, vz: 0, q: [0, 0, 0, 1], pitch: 0, roll: 0, yaw: 0, wx: 0, wy: 0, wz: 0,
-      t: 0, state: 'done', alt: R.h, speed: 0, fuel: 0, fuel0: 0, engineOn: true, firing: {}, broken: {}, events: [],
+      t: 0, state: 'done', alt: R.h, speed: 0, fuel: 0, fuel0: 0, charge: 0, charge0: 0, engineOn: true, firing: {}, broken: {}, events: [],
       chute: false, balloon: 0, crash: false, soft: false, topSpeed: 0, maxAlt: R.h, ctl: { pitch: 0, roll: 0, yaw: 0 },
       weather: wth, air: { x: 0, y: 0, z: 0 }, challenge: ch, landX: null, airTime: null, _: null };
     if (!S || !stats.canFly) return f;
@@ -1597,6 +1664,8 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     };
     f._ = B;
     f.fuel = f.fuel0 = stats.fuel;
+    f.charge = f.charge0 = stats.charge || 0;
+    B.bt = -1; B.ramLit = false;
     updateMass(f);
     var a0 = 0.1, v0 = stats.launchSpeed;
     // a fast launch leaves the ramp nose a little down (the angle that carries the weight at that speed), not at a wing-snapping pull
@@ -1806,13 +1875,23 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
 
     // engines
     f.firing = {};
-    var burning = 0, hadFuel = f.fuel > 0, thrustSum = 0;
+    var burning = 0, hadFuel = f.fuel > 0, thrustSum = 0, draining = 0, hadCharge = f.charge > 0;
     if (f.engineOn) B.rt += h;
+    if (B.bt < 0 && f.engineOn) B.bt = 0;               // a booster lights with the engines and then burns out whatever the switch says
+    var btPrev = B.bt; if (B.bt >= 0) B.bt += h;
     for (i = 0; i < S.engines.length; i++) {
       var en = S.engines[i]; if (broken[en.pi]) continue;
       var th = 0;
       if (en.k === 'rubber') { if (f.engineOn && B.rt < RUBBER_TIME) th = en.th * (1 - 0.65 * B.rt / RUBBER_TIME); }
       else if (en.k === 'rocket') { if (f.engineOn && B.rt < ROCKET_TIME) th = en.th; }
+      else if (en.k === 'booster') { if (B.bt >= 0 && B.bt < BOOST_TIME) th = en.th; if (btPrev < BOOST_TIME && B.bt >= BOOST_TIME) f.events.push('boostout'); }
+      else if (en.k === 'electric') { if (f.engineOn && f.charge > 0) { th = en.th; draining += en.drain; } }
+      else if (en.k === 'ramjet') {
+        if (f.engineOn && f.fuel > 0 && sp >= (B.ramLit ? 0.85 * RAM_V : RAM_V)) {
+          if (!B.ramLit) { B.ramLit = true; f.events.push('ramlight'); }
+          th = en.th * Math.min(1.8, 0.7 + 0.9 * (sp - 0.85 * RAM_V) / (RAM_FULL - 0.85 * RAM_V)); burning += en.burn;
+        } else B.ramLit = false;
+      }
       else if (f.engineOn && f.fuel > 0) { th = en.th; burning += en.burn; }
       if (th > 0) {
         f.firing[en.pi] = true; thrustSum += th;
@@ -1822,6 +1901,7 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     }
     B.lastThrust = thrustSum;
     if (B.pending) { breakPieces(f, B, B.pending); B.pending = null; mp = B.mp; M = mp.M; }
+    if (draining > 0) { f.charge = Math.max(0, f.charge - draining * h); if (hadCharge && f.charge <= 1e-9) { f.charge = 0; f.events.push('chargeout'); } }
     if (burning > 0) {
       f.fuel = Math.max(0, f.fuel - burning * h);
       if (hadFuel && f.fuel <= 1e-9) { f.fuel = 0; f.events.push('fuelout'); }
@@ -2024,6 +2104,697 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     return 'A sleeker nose, a longer wing and a taller ramp will all stretch your flight.';
   }
 
+  /* ---------------- v6: quick-build shapes (pure generators) and the loose-piece fixer ---------------- */
+  // Every generator returns plain pieces {k,x,y,z,sx,sy,sz,r,u,c[,g]}; heights in layers. Mirrored about the middle line of params.axis
+  // (0: the stud row CZ, 1: the line between rows CZ and CZ+1). The right half is built, then mirrored (mirrorPiece(p, axis)).
+  var PL_R = {}, PL_FP = [], WG_OK = {};
+  KINDS.plate.sizes.forEach(function (s) { var k0 = s[0] + ',' + s[2]; if (PL_R[k0] == null) PL_FP.push([s[0], s[2]]); PL_R[k0] = 0; });
+  KINDS.plate.sizes.forEach(function (s) { var k1 = s[2] + ',' + s[0]; if (PL_R[k1] == null) { PL_R[k1] = 1; PL_FP.push([s[2], s[0]]); } });
+  PL_FP.sort(function (a, b) { return b[0] * b[1] - a[0] * a[1] || b[1] - a[1]; });
+  KINDS.wedge.sizes.forEach(function (s) { WG_OK[s[0] + ',' + s[2]] = 1; });
+  // straight wedge families (same slope dx/w), shallow to steep
+  var WFAM = [[[3, 6], [2, 4]], [[2, 3]], [[3, 4]], [[2, 2]], [[4, 3]], [[3, 2]], [[6, 3], [4, 2]]];
+  function plateP(x, y, z, dx, dz, c) { return { k: 'plate', x: x, y: y, z: z, sx: dx, sy: 1, sz: dz, r: PL_R[dx + ',' + dz] | 0, u: 0, c: c }; }
+  function tagAll(ps, g) { if (typeof g === 'string' && g) ps.forEach(function (p) { p.g = g.slice(0, 40); }); return ps; }
+  function withMirrors(half, centre, axis) {
+    var out = centre.slice();
+    half.forEach(function (p) { out.push(p); var m = mirrorPiece(p, axis); if (m) { if (p.g != null) m.g = p.g; out.push(m); } });
+    return out;
+  }
+
+  /* attachment groups by the stud rule (the same joints analyze uses), fast for a few hundred pieces: -> { root:Int32Array, body: root of the heaviest group } */
+  var _gm = new Int32Array(NC).fill(-1);
+  function attachGroups(ps) {
+    var n = ps.length, uf = new Int32Array(n), cells = [], i, t, c, b;
+    for (i = 0; i < n; i++) uf[i] = i;
+    function find(a) { while (uf[a] !== a) { uf[a] = uf[uf[a]]; a = uf[a]; } return a; }
+    function uni(a, b2) { a = find(a); b2 = find(b2); if (a !== b2) uf[a] = b2; }
+    var ok = new Uint8Array(n);
+    for (i = 0; i < n; i++) {
+      var p = ps[i]; if (!validPiece(p)) continue;
+      var cc = cellsOf(p, []), clash = false;
+      for (t = 0; t < cc.length; t++) if (_gm[cc[t]] >= 0) { clash = true; break; }
+      if (clash) continue;
+      ok[i] = 1; for (t = 0; t < cc.length; t++) { _gm[cc[t]] = i; cells.push(cc[t]); }
+    }
+    for (t = 0; t < cells.length; t++) {
+      c = cells[t]; var a0 = _gm[c], x = c % GX, y = ((c / GX) | 0) % GY, z = (c / (GX * GY)) | 0;
+      if (y + 1 < GY && (b = _gm[c + GX]) >= 0 && b !== a0 && studHold(ps[a0], ps[b]) > 0) uni(a0, b);
+      if (x + 1 < GX && (b = _gm[c + 1]) >= 0 && b !== a0 && (sideHold(ps[a0], 0) > 0 || sideHold(ps[b], 2) > 0)) uni(a0, b);
+      if (z + 1 < GZ && (b = _gm[c + GX * GY]) >= 0 && b !== a0 && (sideHold(ps[a0], 1) > 0 || sideHold(ps[b], 3) > 0)) uni(a0, b);
+    }
+    for (t = 0; t < cells.length; t++) _gm[cells[t]] = -1;
+    var root = new Int32Array(n), gm = {}, body = -1, bm = -1;
+    for (i = 0; i < n; i++) { root[i] = ok[i] ? find(i) : -1; if (ok[i]) gm[root[i]] = (gm[root[i]] || 0) + pieceMass(ps[i]); }
+    for (i = 0; i < n; i++) if (ok[i]) { var r0 = root[i]; if (gm[r0] > bm + 1e-9 || (Math.abs(gm[r0] - bm) <= 1e-9 && r0 < body)) { bm = gm[r0]; body = r0; } }
+    return { root: root, body: body, ok: ok };
+  }
+  function looseCount(ps) { var g = attachGroups(ps), n = 0; for (var i = 0; i < ps.length; i++) if (g.ok[i] && g.root[i] !== g.body) n++; return n; }
+
+  /* ---------- parameter tables ---------- */
+  // each param: {min,max,step,def,label,unit} plus type ('int'|'bool'|'choice'|'color'), options (choice), hint. Units: 'stud' (one cell, CELL m), 'layer' (one plate height),
+  // 'brick' (three layers), 'cell'. order = the order to show them.
+  function I(min, max, step, def, label, unit, hint) { return { type: 'int', min: min, max: max, step: step, def: def, label: label, unit: unit, hint: hint || '' }; }
+  function Bo(def, label, hint) { return { type: 'bool', min: 0, max: 1, step: 1, def: def, label: label, unit: '', hint: hint || '' }; }
+  function Ch(opts, def, label, hint) { return { type: 'choice', options: opts, min: 0, max: opts.length - 1, step: 1, def: def, label: label, unit: '', hint: hint || '' }; }
+  function Co(def, label) { return { type: 'color', min: 0, max: COLORS.length - 1, step: 1, def: def, label: label, unit: '' }; }
+  // defaults: together they make a good plane (a slim foam glider with a long, slightly tapered high wing); see test_a
+  var SH_DEF = { bodyX0: 4, bodyLen: 20, bodyY: 0, wingX: 9, wingY: 4, tailX: 5 };
+  function shapeRanges(type, axis) {
+    var a = axisOf(axis), o;
+    if (type === 'wing') o = { label: 'Wing', order: ['span', 'chord', 'tip', 'sweep', 'ailerons', 'root', 'x', 'y', 'c', 'c2'], params: {
+      x: I(0, GX - 1, 1, SH_DEF.wingX + 2 * a, 'Front edge at the root', 'cell', 'x cell of the root\'s leading edge (the wing reaches back from it)'),
+      y: I(0, GY - 2, 1, SH_DEF.wingY, 'Height', 'layer', 'layer of the lower plate layer (the centre plate sits on the body here)'),
+      span: I(a ? 4 : 5, a ? 28 : 29, 2, a ? 28 : 29, 'Wingspan', 'stud', a ? 'even: centred on the line between two rows' : 'odd: centred on the middle row'),
+      chord: I(2, 6, 1, 2, 'Depth at the root', 'stud'),
+      tip: I(1, 6, 1, 2, 'Depth at the tip', 'stud', 'at most the root depth: smaller makes a tapered wing'),
+      sweep: I(0, 8, 1, 0, 'Sweep back', 'stud', 'how far the tip\'s front edge sits behind the root\'s'),
+      ailerons: Bo(true, 'Ailerons', 'control plates on the outer back edge for roll (wings of 7 studs or more)'),
+      root: Bo(true, 'Root layer', 'a short third layer under the root: a much stronger wing'),
+      c: Co(10, 'Colour'), c2: Co(0, 'Tip colour') } };
+    else if (type === 'body') o = { label: 'Body', order: ['len', 'w', 'h', 'nose', 'tail', 'cockpit', 'mat', 'x0', 'y', 'c'], params: {
+      x0: I(0, GX - 6, 1, SH_DEF.bodyX0, 'Tail end', 'cell', 'x cell of the back end (the nose is len cells ahead)'),
+      len: I(6, 34, 1, SH_DEF.bodyLen, 'Length', 'stud'),
+      y: I(0, GY - 4, 1, SH_DEF.bodyY, 'Height above the plate', 'layer'),
+      w: a ? { type: 'choice', options: [2, 4], min: 2, max: 4, step: 2, def: 2, label: 'Width', unit: 'stud', hint: 'centred on the line between two rows' } :
+        { type: 'choice', options: [1, 3], min: 1, max: 3, step: 2, def: 1, label: 'Width', unit: 'stud', hint: 'centred on the middle row' },
+      h: I(1, 3, 1, 1, 'Height', 'brick'),
+      nose: Ch(['flat', 'slope', 'curve', 'cone'], 'cone', 'Nose'),
+      tail: Ch(['flat', 'slope', 'curve', 'cone'], 'curve', 'Tail'),
+      cockpit: Bo(true, 'Cockpit'),
+      mat: Ch(['brick', 'foam'], 'foam', 'Material', 'foam is much lighter'),
+      c: Co(6, 'Colour') } };
+    else if (type === 'tail') o = { label: 'Tail', order: ['span', 'chord', 'fin', 'elevator', 'rudder', 'x', 'y', 'c', 'c2'], params: {
+      x: I(0, GX - 1, 1, SH_DEF.tailX, 'Front edge', 'cell', 'x cell of the tailplane\'s leading edge'),
+      y: I(0, GY - 2, 1, SH_DEF.wingY, 'Height', 'layer', 'layer of the tailplane\'s lower layer'),
+      span: I(a ? 2 : 5, a ? 14 : 15, 2, a ? 10 : 11, 'Tailplane span', 'stud', a ? '' : 'odd; 3 cannot hold together with studs, so 5 is the least'),
+      chord: I(2, 4, 1, 2, 'Tailplane depth', 'stud'),
+      fin: I(0, 4, 1, 2, 'Fin height', 'brick', a ? 'two fins, one at each tailplane tip' : 'one fin in the middle'),
+      elevator: Bo(true, 'Elevators'),
+      rudder: Bo(true, 'Rudder', 'needs a fin'),
+      c: Co(10, 'Colour'), c2: Co(0, 'Control colour') } };
+    else return null;
+    o.axis = a;
+    return o;
+  }
+  var SHAPES = { wing: shapeRanges('wing', 0), body: shapeRanges('body', 0), tail: shapeRanges('tail', 0) };
+  // parameters clamped into range (span parity by axis, tip <= chord), defaults for anything missing
+  function normShape(type, params) {
+    params = params && typeof params === 'object' ? params : {};
+    var a = axisOf(params.axis), R = shapeRanges(type, a), o = { axis: a };
+    if (!R) return null;
+    Object.keys(R.params).forEach(function (k) {
+      var d = R.params[k], v = params[k];
+      if (d.type === 'bool') o[k] = v == null ? d.def : !!v;
+      else if (d.type === 'choice') o[k] = d.options.indexOf(v) >= 0 ? v : (d.options.indexOf(+v) >= 0 ? +v : d.def);
+      else { v = Math.round(num(v, d.def)); o[k] = clamp(v, d.min, d.max); if (d.step === 2 && ((o[k] - d.min) & 1)) o[k] = o[k] - 1 >= d.min ? o[k] - 1 : o[k] + 1; }
+    });
+    if (type === 'wing' || type === 'tail') { if (o.tip != null) o.tip = Math.min(o.tip, o.chord); }
+    if (typeof params.g === 'string' && params.g) o.g = params.g.slice(0, 40);
+    return o;
+  }
+
+  /* ---------- wing and tailplane ---------- */
+  // a straight chain of wedges (one slope family) dropping D cells over at most n columns: [[dx,w],...] inner first, or null
+  function wchain(D, n) {
+    var best = null, bestCols = -1;
+    for (var f = 0; f < WFAM.length; f++) {
+      var A = WFAM[f][0], B = WFAM[f][1], segs = null;
+      if ((D * A[1]) % A[0]) continue;
+      var cols = D * A[1] / A[0]; if (cols > n || cols <= bestCols) continue;
+      if (!B) { if (D % A[0]) continue; segs = []; for (var i = 0; i < D / A[0]; i++) segs.push([A[0], A[1]]); }
+      else for (var na = Math.floor(D / A[0]); na >= 0; na--) {
+        var rest = D - na * A[0]; if (rest % B[0]) continue;
+        var nb = rest / B[0]; segs = [];
+        while (na > 0 || nb > 0) { if (na > 0) { segs.push([A[0], A[1]]); na--; } if (nb > 0) { segs.push([B[0], B[1]]); nb--; } }
+        break;
+      }
+      if (segs) { best = segs; bestCols = cols; }
+    }
+    return best;
+  }
+  // the biggest drop D' <= D a chain can do within n columns; the rest J becomes a plain step
+  function edgePlan(D, n) {
+    for (var d = D; d > 0; d--) { var c = n > 0 ? wchain(d, n) : null; if (c) return { segs: c, J: D - d }; }
+    return { segs: [], J: D };
+  }
+  var _wk = {};
+  function wedgeOffs(sx, sz, r) { return shapeOffs({ k: 'wedge', sx: sx, sy: 1, sz: sz, r: r }); }
+  // cells of a wedge's box lying wholly inside its triangle (local [dx,dz] pairs)
+  function wedgeFull(sx, sz, r) {
+    var key = sx + ',' + sz + ',' + r; if (_wk[key]) return _wk[key];
+    var o = [];
+    for (var i = 0; i < sx; i++) for (var j = 0; j < sz; j++) {
+      var fi = (r === 0 || r === 1) ? i : sx - 1 - i, fj = (r === 0 || r === 3) ? j : sz - 1 - j;
+      if ((fi + 1) / sx + (fj + 1) / sz <= 1 + 1e-9) o.push(i, j);
+    }
+    return (_wk[key] = o);
+  }
+  function widthsFor(d, a) {
+    var out = []; for (var w = 10; w >= 1; w--) if (PL_R[d + ',' + w] != null && (w & 1) === (a ? 0 : 1)) out.push(w);
+    return out;
+  }
+  // decompositions of a chord into chordwise parts that have a centred plate (front part first), up to 3 parts
+  var _dec = {};
+  function chordParts(C, a) {
+    var key = C + ',' + a; if (_dec[key]) return _dec[key];
+    var parts = [1, 2, 3, 4, 5, 6].filter(function (d) { return widthsFor(d, a).length > 0; }), out = [];
+    (function rec(left, cur) {
+      if (!left) { out.push(cur.slice()); return; }
+      if (cur.length >= 3) return;
+      parts.forEach(function (d) { if (d <= left) { cur.push(d); rec(left - d, cur); cur.pop(); } });
+    })(C, []);
+    out.sort(function (p, q) { return p.length - q.length; });
+    return (_dec[key] = out);
+  }
+
+  // o: normalized params (span, chord, tip, sweep, ailerons, root, x, y, c, c2, axis). Returns {pieces, info} or null.
+  function wingCore(o, tail) {
+    var a = o.axis, h = a ? o.span / 2 : (o.span - 1) / 2, j0 = a ? 1 : 0, jFirst = j0 + 1, C = o.chord, T = Math.min(o.tip, C);
+    var Na = 0;
+    if (o.ailerons) {
+      var hh = h + 0.5 - 0.5 * a;   // half span measured from the middle line
+      Na = Math.min(6, Math.max(1, Math.round(0.45 * h)), Math.floor(2 * (hh - 3)), Math.floor(1.2 * hh), h - jFirst);
+      if (Na < 1) Na = 0;
+    }
+    // the asked shape first; if it cannot be built stud-legal (tiny or very thin tapered wings), less sweep, then less taper
+    for (var S = o.sweep; S >= 0; S--) for (var T2 = T; T2 <= C; T2++) for (var mode = 2; mode >= 0; mode--) {
+      var r = wingTry(o, a, h, j0, jFirst, C, T2, S, Na, mode >= 1, mode >= 2, tail);
+      if (r) return r;
+    }
+    // last resorts for a few short, deep wings: the root layer, then a shallower wing
+    if (!o.root && !tail) { var o2 = {}; for (var k in o) o2[k] = o[k]; o2.root = true; return wingCore(o2, tail); }
+    if (C > 2) { var o3 = {}; for (var k3 in o) o3[k3] = o[k3]; o3.chord = C - 1; o3.tip = Math.min(o3.tip, C - 1); return wingCore(o3, tail); }
+    return null;
+  }
+  var X0R = 20;   // the root's front cell while laying out (shifted to params.x at the end)
+  function wingTry(o, a, h, j0, jFirst, C, T, S, Na, leW, teW, tail) {
+    var NJ = h + 1, F = new Int32Array(NJ), B = new Int32Array(NJ), j, k, s, lv;
+    // when the trailing edge sweeps back too, both edges sweep before the ailerons and the aileron panel stays straight (no bulge)
+    var leEnd = Na > 0 && S + T - C > 0 ? h - Na : h, nAvail = leEnd - jFirst + 1, wedges = [];
+    if (S > 0 && nAvail <= 0) return null;
+    // leading edge (front faces of the rectangular part, per column)
+    for (j = 0; j < NJ; j++) F[j] = X0R + 1;
+    if (S > 0) {
+      if (leW) {
+        var pl = edgePlan(S, nAvail), cols = 0; pl.segs.forEach(function (q) { cols += q[1]; });
+        var js = cols ? leEnd - cols + 1 : jFirst + (nAvail >> 1);
+        lv = X0R + 1 - pl.J;
+        for (j = js; j <= h; j++) F[j] = lv;
+        for (s = 0; s < pl.segs.length; s++) {
+          var dx = pl.segs[s][0], w = pl.segs[s][1];
+          for (j = js; j < js + w; j++) F[j] = lv - dx;
+          wedges.push({ k: 'wedge', x: lv - dx, j: js, sx: dx, dz: w, r: 0 });
+          lv -= dx; js += w;
+        }
+        for (j = js; j <= h; j++) F[j] = lv;
+      } else for (j = jFirst; j <= h; j++) F[j] = X0R + 1 - Math.round(S * (Math.min(j, leEnd) - jFirst + 1) / nAvail);
+    }
+    // trailing edge (back faces), straight under the ailerons
+    var DT = S + T - C, dir = DT > 0 ? -1 : 1, D = Math.abs(DT), hT = h - Na, nT = hT - jFirst + 1, b0 = X0R + 1 - C, bEnd = X0R + 1 - S - T;
+    var leStart = h + 1; for (j = h; j >= jFirst; j--) if (F[j] !== X0R + 1) leStart = j;
+    for (j = 0; j < NJ; j++) B[j] = b0;
+    if (D > 0) {
+      if (nT <= 0) return null;
+      if (teW) {
+        var pt = edgePlan(D, nT), colsT = 0; pt.segs.forEach(function (q) { colsT += q[1]; });
+        // a plain step goes where the leading edge starts to sweep (so the wing never gets deeper outboard), else half way
+        var jt = colsT ? hT - colsT + 1 : (leStart <= h ? Math.min(leStart, hT + 1) : jFirst + (nT >> 1));
+        lv = b0 + dir * pt.J;
+        for (j = jt; j <= h; j++) B[j] = lv;
+        for (s = 0; s < pt.segs.length; s++) {
+          var tdx = pt.segs[s][0], tw = pt.segs[s][1];
+          if (dir < 0) { for (j = jt; j < jt + tw; j++) B[j] = lv; wedges.push({ k: 'wedge', x: lv - tdx, j: jt, sx: tdx, dz: tw, r: 2 }); lv -= tdx; }
+          else { for (j = jt; j < jt + tw; j++) B[j] = lv + tdx; wedges.push({ k: 'wedge', x: lv, j: jt, sx: tdx, dz: tw, r: 3 }); lv += tdx; }
+          jt += tw;
+        }
+        for (j = jt; j <= h; j++) B[j] = lv;
+      } else {   // stepped: the depth shrinks evenly from the root to where the ailerons start, following the leading edge's steps
+        var cEnd = F[hT] - bEnd;
+        for (j = jFirst; j <= h; j++) B[j] = j > hT ? bEnd : Math.min(F[j] - 1, Math.max(Math.min(b0, bEnd), F[j] - Math.round(C + (cEnd - C) * (j - jFirst + 1) / nT)));
+      }
+    }
+    for (j = j0; j <= h; j++) {
+      if (F[j] - B[j] < 1) return null;
+    }
+    // layer grids over the right half: -2 outside, -1 to fill, >= 0 piece id
+    var G = NJ * GX, oL = new Int16Array(G).fill(-2), oU = new Int16Array(G).fill(-2), Lp = [], Up = [];
+    for (j = j0; j <= h; j++) for (k = B[j]; k < F[j]; k++) { oL[j * GX + k] = -1; oU[j * GX + k] = -1; }
+    for (s = 0; s < wedges.length; s++) {
+      var wq = wedges[s], off = wedgeOffs(wq.sx, wq.dz, wq.r), id = Up.length, t;
+      Up.push(wq);
+      for (t = 0; t < off.length; t += 3) { var gi = (wq.j + off[t + 2]) * GX + wq.x + off[t]; if (oU[gi] !== -2) return null; oU[gi] = id; }
+      var fo = wedgeFull(wq.sx, wq.dz, wq.r);
+      for (t = 0; t < fo.length; t += 2) { var gl = (wq.j + fo[t + 1]) * GX + wq.x + fo[t]; if (oL[gl] !== -2) return null; oL[gl] = -1; }
+    }
+    // centre plates (one symmetric piece per chordwise part)
+    function centreOpt(own, parts, big) {
+      var top = F[j0] - 1, list = [];
+      for (var q = 0; q < parts.length; q++) {
+        var d = parts[q], ws = widthsFor(d, a), pick = -1;
+        for (var wi = 0; wi < ws.length; wi++) {
+          var W = big ? ws[wi] : ws[ws.length - 1 - wi], kc = a ? W / 2 : (W - 1) / 2, fits = kc <= h;
+          for (var jj = j0; jj <= kc && fits; jj++) for (var xx = top - d + 1; xx <= top; xx++) if (own[jj * GX + xx] !== -1) { fits = false; break; }
+          if (fits) { pick = W; break; }
+        }
+        if (pick < 0) return null;
+        list.push({ k: 'plate', x: top - d + 1, j: j0, sx: d, dz: a ? pick / 2 : (pick + 1) / 2, W: pick, centre: true });
+        top -= d;
+      }
+      return list;
+    }
+    function put(own, list, p, id) { for (var jj = p.j; jj < p.j + p.dz; jj++) for (var xx = p.x; xx < p.x + p.sx; xx++) own[jj * GX + xx] = id; }
+    function spanOf(list) { return list.map(function (p) { return p.centre ? [p.j - p.dz - 5, p.j + p.dz - 1] : [p.j, p.j + p.dz - 1]; }); }
+    // greedy tiler: from the root outward, front to back; seams that would line up with the other layer's seams are avoided
+    function tile(own, list, oth, othList) {
+      var span = oth ? spanOf(othList) : null, isC = oth ? othList.map(function (p) { return !!p.centre; }) : null;
+      for (var jj = Math.max(j0, 1); jj <= h; jj++) for (var x = GX - 1; x >= 0; x--) {
+        if (own[jj * GX + x] !== -1) continue;
+        var bf = -1, bs = -1e9;
+        for (var f = 0; f < PL_FP.length; f++) {
+          var dx = PL_FP[f][0], dz = PL_FP[f][1]; if (x - dx + 1 < 0 || jj + dz - 1 > h) continue;
+          var ok = true, q, xx, A, Bb;
+          for (q = jj; q < jj + dz && ok; q++) for (xx = x - dx + 1; xx <= x; xx++) if (own[q * GX + xx] !== -1) { ok = false; break; }
+          if (!ok) continue;
+          var sc = dx * dz + 1.5 * dz;
+          if (oth) {
+            var coin = 0, coinC = 0, bond = 0, nb = 0, jo = jj + dz;
+            for (xx = x - dx + 1; xx <= x; xx++) {
+              if (jo <= h && own[jo * GX + xx] !== -2) {
+                A = oth[(jo - 1) * GX + xx]; Bb = oth[jo * GX + xx];
+                if (A === -1 || Bb === -1) { /* not laid yet */ } else if (A < 0 || A !== Bb) coin++; else { bond += Math.min(jo - span[A][0], span[A][1] + 1 - jo); nb++; }
+              }
+              if (jj > j0 && own[(jj - 1) * GX + xx] !== -2) { A = oth[(jj - 1) * GX + xx]; Bb = oth[jj * GX + xx]; if (A !== -1 && Bb !== -1 && (A < 0 || A !== Bb)) coin++; }
+              else if (jj === j0 && a) { Bb = oth[jj * GX + xx]; if (Bb < 0 || !isC[Bb]) coin++; }
+            }
+            for (q = jj; q < jj + dz; q++) {
+              if (own[q * GX + x + 1] > -2) { A = oth[q * GX + x]; Bb = oth[q * GX + x + 1]; if (A < 0 || A !== Bb) coinC++; }
+              if (x - dx >= 0 && own[q * GX + x - dx] > -2) { A = oth[q * GX + x - dx + 1]; Bb = oth[q * GX + x - dx]; if (A < 0 || A !== Bb) coinC++; }
+            }
+            sc += -6 * coin - 2 * coinC + 1.2 * (nb ? Math.min(bond / nb, 4) : 0);
+          } else if (x - dx < 0 || own[jj * GX + x - dx] === -2) sc += 6;   // the whole depth in one plate
+          if (sc > bs) { bs = sc; bf = f; }
+        }
+        var p = { k: 'plate', x: x - PL_FP[bf][0] + 1, j: jj, sx: PL_FP[bf][0], dz: PL_FP[bf][1] };
+        put(own, list, p, list.length); list.push(p);
+      }
+    }
+    // L: the widest centre plates, then the half
+    var decs = chordParts(C, a);
+    function centreList(own) {   // distinct centre options, widest first
+      var seen = {}, out = [];
+      decs.forEach(function (pp) { [true, false].forEach(function (big) { var op = centreOpt(own, pp, big); if (!op) return; var key = op.map(function (p) { return p.sx + 'x' + p.W; }).join(); if (!seen[key]) { seen[key] = 1; op.key = key; op.area = 0; op.forEach(function (p) { op.area += p.W * p.sx; }); out.push(op); } }); });
+      out.sort(function (p, q) { return q.area - p.area || p.length - q.length; });
+      return out;
+    }
+    var Lcs = centreList(oL), Ucs = centreList(oU);
+    if (!Lcs.length || !Ucs.length) return null;
+    // ailerons (in the lower layer, clipped to its straight trailing edge)
+    var ail = [];
+    if (Na > 0) {
+      var ax = B[h] - 1, jz = h - Na + 1, left = Na;
+      while (left > 0) { var ln = left >= 6 ? 6 : left >= 4 ? 4 : left; ail.push({ k: 'ctrl', x: ax, j: jz, sx: 1, dz: ln }); jz += ln; left -= ln; }
+    }
+    var yL = clamp(o.y | 0, 0, GY - 2), rootUp = yL === 0;
+    // candidates: lower centre (widest first) x upper centre (narrowest first) x how the upper layer is laid; keep the strongest that holds together
+    var cands = [];
+    Lcs.forEach(function (lc, li) { Ucs.slice().reverse().forEach(function (uc) { if (uc.key !== lc.key) for (var um = 0; um < 2; um++) cands.push([lc, uc, um, li]); }); });
+    cands.sort(function (p, q) { return p[3] - q[3] || p[2] - q[2]; });
+    var best = null, found = 0;
+    for (var ci = 0; ci < cands.length && ci < 24 && found < 3; ci++) {
+      var lc = cands[ci][0], cu = cands[ci][1], um = cands[ci][2];
+      // the upper layer first (its wedges are fixed), then the lower layer lays its plates across the upper layer's seams
+      var oU2 = oU.slice(), Up2 = Up.slice(), oL2 = oL.slice(), Lp2 = [];
+      lc.forEach(function (p) { put(oL2, Lp2, p, Lp2.length); Lp2.push(p); });
+      cu.forEach(function (p) { put(oU2, Up2, p, Up2.length); Up2.push(p); });
+      if (um) tile(oU2, Up2, oL2, Lp2); else tile(oU2, Up2, null, null);
+      tile(oL2, Lp2, oU2, Up2);
+      // root layer: one long plate per side beside the body, under the back of the root, across the lower layer's first seams
+      // (over the top when the wing sits on the plate)
+      var Rp = [], oR = null;
+      if (o.root) {
+        var base = rootUp ? oU2 : oL2, baseP = rootUp ? Up2 : Lp2, jr0 = 2 + a, rds = [C, C >= 4 ? 4 : 2, 2];
+        oR = new Int16Array(G).fill(-2);
+        for (var ri = 0; ri < 9 && !Rp.length; ri++) for (var rw = 10; rw >= (ri < 6 ? 4 : 2) && !Rp.length; rw--) {
+          var rd = rds[Math.floor(ri / 3)];
+          if (PL_R[rd + ',' + rw] == null || jr0 + rw - 1 > h) continue;
+          var fitR = true;
+          for (j = jr0; j < jr0 + rw && fitR; j++) for (k = b0; k < b0 + rd; k++) { var bi = base[j * GX + k]; if (bi < 0 || baseP[bi].k !== 'plate') { fitR = false; break; } }
+          if (fitR) { var rp = { k: 'plate', x: b0, j: jr0, sx: rd, dz: rw, R: 1 }; put(oR, Rp, rp, 0); Rp.push(rp); }
+        }
+      }
+      var res = { Lp: Lp2, Up: Up2, Rp: Rp, oL: oL2, oU: oU2, oR: oR, rootUp: rootUp };
+      var sc2 = wingCheck(res, ail);
+      if (sc2 >= 0) { found++; if (!best || sc2 > best.sc) { best = res; best.sc = sc2; } }
+    }
+    if (!best) return null;
+    // connectivity and a strength estimate over the right half (the centre pieces join the halves)
+    function wingCheck(res, ail) {
+      var nl = res.Lp.length, nu = res.Up.length, nr = res.Rp.length, n = nl + nu + nr + ail.length, uf = new Int32Array(n), q;
+      for (q = 0; q < n; q++) uf[q] = q;
+      function fd(v) { while (uf[v] !== v) { uf[v] = uf[uf[v]]; v = uf[v]; } return v; }
+      function un(p, q2) { p = fd(p); q2 = fd(q2); if (p !== q2) uf[p] = q2; }
+      for (var c = 0; c < G; c++) {
+        var l = res.oL[c], u = res.oU[c];
+        if (l >= 0 && u >= 0) un(l, nl + u);
+        if (res.oR && res.oR[c] >= 0) { var bb = res.rootUp ? u : l; if (bb >= 0) un(nl + nu + res.oR[c], res.rootUp ? nl + bb : bb); }
+      }
+      for (q = 0; q < ail.length; q++) { var ap = ail[q], hit = -1; for (var jj = ap.j; jj < ap.j + ap.dz; jj++) { var lc = res.oL[jj * GX + ap.x + 1]; if (lc >= 0) { un(nl + nu + nr + q, lc); hit = 1; } } if (hit < 0) return -1; }
+      var r0 = fd(0);
+      for (q = 0; q < n; q++) if (fd(q) !== r0) return -1;
+      return halfSnap(res, ail);
+    }
+    // the game's own wing-strength rule (wingStrength) run on the right half: the slowest snap speed of any part (m/s)
+    function halfSnap(res, ail) {
+      var ps = [], lay = [], i, c, jj, xx;
+      function zOf(p) { return p.centre ? (a ? CZ + 1 - p.dz : CZ - (p.dz - 1)) : CZ + p.j; }
+      [res.Lp, res.Up, res.Rp, ail].forEach(function (lst, li) { lst.forEach(function (p) { ps.push({ k: p.k, x: p.x, sx: p.sx, z: zOf(p), sz: p.centre ? p.W : p.dz }); lay.push(li); }); });
+      var nl = res.Lp.length, nu = res.Up.length, nr = res.Rp.length, NP = ps.length, idx = [], inB = new Uint8Array(NP).fill(1), areaZ = {};
+      for (i = 0; i < NP; i++) idx.push(i);
+      var J = { a: [], b: [], w: [], wz: [], zlo: [], zhi: [] }, key = {};
+      function face(p, q, w, z) {
+        var lo = p < q ? p : q, hi = p < q ? q : p, kk = lo * 4096 + hi, e = key[kk];
+        if (e == null) { e = key[kk] = J.a.length; J.a.push(lo); J.b.push(hi); J.w.push(0); J.wz.push(0); J.zlo.push(1e9); J.zhi.push(-1e9); }
+        J.w[e] += w; J.wz[e] += w * (z + 0.5); if (z < J.zlo[e]) J.zlo[e] = z; if (z + 1 > J.zhi[e]) J.zhi[e] = z + 1;
+      }
+      function area(p, z, v) { var az = areaZ[p] || (areaZ[p] = new Float64Array(GZ)); az[z] += v; }
+      for (jj = j0; jj <= h; jj++) for (xx = 0; xx < GX; xx++) {
+        c = jj * GX + xx; var l = res.oL[c], u = res.oU[c], r = res.oR ? res.oR[c] : -1, z = CZ + jj;
+        if (l >= 0 && u >= 0) face(l, nl + u, J_STUD, z);
+        if (r >= 0) { var bb = res.rootUp ? (u >= 0 ? nl + u : -1) : l; if (bb >= 0) face(nl + nu + r, bb, J_STUD, z); }
+        var top = res.rootUp && r >= 0 ? nl + nu + r : u >= 0 ? nl + u : l >= 0 ? l : -1;
+        if (top >= 0) area(top, z, 1);
+        if (l >= 0 && top !== l) area(l, z, 0.1); if (u >= 0 && top !== nl + u) area(nl + u, z, 0.1); if (r >= 0 && top !== nl + nu + r) area(nl + nu + r, z, 0.1);
+      }
+      ail.forEach(function (p, q) { var id = nl + nu + nr + q; for (jj = p.j; jj < p.j + p.dz; jj++) { area(id, CZ + jj, 1); var lc = res.oL[jj * GX + p.x + 1]; if (lc >= 0) face(id, lc, J_CLIP, CZ + jj); } });
+      var mid = CZ + 0.5 + 0.5 * a, st = wingStrength(ps, idx, inB, J, areaZ, { x: X0R, y: 0, z: mid }, NP, mid), mn = V_FLUTTER;
+      for (i = 0; i < NP; i++) if (areaZ[i] && st.vs[i] < mn) mn = st.vs[i];
+      return mn;
+    }
+    // to pieces: shift x to params.x (clamped into the grid), layers, colours, mirror
+    var yU = yL + 1, yR = rootUp ? yL + 2 : yL - 1, all = [];
+    best.Lp.forEach(function (p) { p.y = yL; all.push(p); });
+    best.Up.forEach(function (p) { p.y = yU; all.push(p); });
+    best.Rp.forEach(function (p) { p.y = yR; all.push(p); });
+    ail.forEach(function (p) { p.y = yL; p.ail = 1; all.push(p); });
+    var mnx = 99, mxx = -99; all.forEach(function (p) { mnx = Math.min(mnx, p.x); mxx = Math.max(mxx, p.x + p.sx - 1); });
+    var X = clamp(o.x | 0, X0R - mnx, GX - 1 - (mxx - X0R)), sh = X - X0R, tipFrom = h - Math.max(1, h >> 2) + 1;
+    var centre = [], half = [];
+    all.forEach(function (p) {
+      var c = p.ail || (!p.centre && p.j >= tipFrom && !tail) ? o.c2 : o.c, q;
+      if (p.centre) q = { k: 'plate', x: p.x + sh, y: p.y, z: a ? CZ + 1 - p.dz : CZ - (p.dz - 1), sx: p.sx, sy: 1, sz: p.W, r: PL_R[p.sx + ',' + p.W] | 0, u: 0, c: c };
+      else q = { k: p.k, x: p.x + sh, y: p.y, z: CZ + p.j, sx: p.sx, sy: 1, sz: p.dz, r: p.k === 'plate' ? PL_R[p.sx + ',' + p.dz] | 0 : (p.r | 0), u: 0, c: c };
+      (p.centre ? centre : half).push(q);
+    });
+    var pieces = withMirrors(half, centre, a);
+    return { pieces: pieces, info: { h: h, xFront: X, xBack: X - C + 1, tipBack: B[h] + sh, yL: yL, yU: yU, a: a, Na: Na, sweep: S } };
+  }
+
+  function makeWing(params) {
+    var o = normShape('wing', params), r = wingCore(o, false);
+    return r ? tagAll(r.pieces, o.g) : [];
+  }
+
+
+  /* ---------- body ---------- */
+  // lengths a kind offers for a lane w studs wide and one brick (3 layers) tall: { len: r }
+  var _lens = {};
+  function laneLens(k, w) {
+    var key = k + ',' + w; if (_lens[key]) return _lens[key];
+    var o = {}, d = KINDS[k];
+    d.sizes.forEach(function (s) { if (s[1] !== 3) return; if (s[2] === w) o[s[0]] = 0; else if (d.swap && s[0] === w && o[s[2]] == null) o[s[2]] = 1; });
+    return (_lens[key] = o);
+  }
+  // fill a run of length L with lengths from 'lens' (keys), avoiding seams at forbidden offsets; fewest pieces -> [len,...] or null
+  function fillRun(L, lens, forbid) {
+    var ks = Object.keys(lens).map(Number).sort(function (p, q) { return q - p; }), best = new Int32Array(L + 1).fill(1e6), from = new Int32Array(L + 1).fill(-1);
+    best[0] = 0;
+    for (var i = 1; i <= L; i++) {
+      if (i < L && forbid[i]) continue;   // a seam may not fall here
+      for (var t = 0; t < ks.length; t++) { var l = ks[t]; if (l <= i && best[i - l] + 1 < best[i]) { best[i] = best[i - l] + 1; from[i] = l; } }
+    }
+    if (best[L] >= 1e6) return null;
+    var out = [], p = L; while (p > 0) { out.push(from[p]); p -= from[p]; }
+    return out.reverse();
+  }
+  var NOSE_K = { slope: 'slope', curve: 'curve', cone: 'cone' };
+  function makeBody(params) {
+    var o = normShape('body', params), r = bodyTry(o, o.nose, o.tail) || bodyTry(o, 'flat', o.tail) || bodyTry(o, o.nose, 'flat') || bodyTry(o, 'flat', 'flat');
+    return r ? tagAll(r, o.g) : [];
+  }
+  function bodyTry(o, noseT, tailT) {
+    var a = o.axis, len = clamp(o.len, 6, Math.min(34, GX)), x0 = clamp(o.x0, 0, GX - len), w = o.w, h = o.h, mat = o.mat === 'brick' ? 'brick' : 'foam';
+    // lanes: [z of the lane's low side, width]; the right half and the middle only, mirrored at the end
+    var lanes = a ? (w === 2 ? [[CZ, 2]] : [[CZ + 1, 2]]) : (w === 1 ? [[CZ, 1]] : [[CZ, 1], [CZ + 1, 1]]);
+    var multi = w > 2 || (a && w === 4);
+    var binder = h === 1 || multi, layers = 3 * h + (binder ? 1 : 0);
+    var y0 = clamp(o.y, 0, GY - layers);
+    // layer of each course; the binder (thin plates across the whole width) is under course 0 when h = 1, else between courses 0 and 1
+    var cy = [], by = -1;
+    if (h === 1) { by = y0; cy.push(y0 + 1); } else { cy.push(y0); if (binder) { by = y0 + 3; cy.push(y0 + 4); if (h === 3) cy.push(y0 + 7); } else { cy.push(y0 + 3); if (h === 3) cy.push(y0 + 6); } }
+    var out = [], c = o.c;
+    function lanePieces(lz, lw, course, nk, tk, nl, tl, forbid) {   // one lane of one course; returns seams (offsets from x0) or null
+      var ps = [], y = cy[course], a0 = tl, a1 = len - nl, run = fillRun(a1 - a0, laneLens(mat, lw), forbid.map(function (f, i) { return i - a0 >= 0 ? f : 0; }).slice(a0));
+      if (!run) return null;
+      var seams = [];
+      if (tl) { ps.push({ k: tk.k, x: x0, y: y, z: lz, sx: tl, sy: 3, sz: lw, r: 2, u: tk.u, c: c }); seams.push(tl); }
+      var px = a0; run.forEach(function (l, i) { ps.push({ k: mat, x: x0 + px, y: y, z: lz, sx: l, sy: 3, sz: lw, r: laneLens(mat, lw)[l], u: 0, c: c }); px += l; if (px < len) seams.push(px); });
+      if (nl) ps.push({ k: nk.k, x: x0 + len - nl, y: y, z: lz, sx: nl, sy: 3, sz: lw, r: 0, u: nk.u, c: c });
+      return { ps: ps, seams: seams };
+    }
+    // end pieces per course: [kind, u] and wanted length (adjacent courses differ so the ends hold through each other)
+    function endPiece(type, course, lw, isNose) {
+      if (type === 'flat') return null;
+      var top = course === h - 1, bot = course === 0, k, u = 0;
+      if (h === 1) { k = type === 'cone' ? (lw === 1 ? 'cone' : 'curve') : type; u = isNose ? 0 : 0; if (!isNose && type !== 'cone') u = 1; }
+      else if (top) { if (!isNose) return null; k = type === 'cone' ? (lw === 1 ? 'cone' : 'curve') : type; }
+      else if (bot) { k = type === 'cone' ? (lw === 1 && !isNose ? 'cone' : 'curve') : type; u = k === 'cone' ? 0 : 1; }
+      else { k = lw === 1 ? 'cone' : 'curve'; }
+      var lens = laneLens(k, lw), want = isNose ? (top ? 3 : bot ? 2 : 4) : (bot ? 3 : 2), best = 0;
+      Object.keys(lens).map(Number).forEach(function (l) { if (!best || Math.abs(l - want) < Math.abs(best - want) || (Math.abs(l - want) === Math.abs(best - want) && l > best)) best = l; });
+      if (!best || best > len / 3) return null;
+      return { k: k, u: u, l: best };
+    }
+    // the binder layer: thin plates across the whole width (one piece per run when the width allows, else one per lane)
+    var bSeams = {};
+    if (binder) {
+      var bw = w, blen = laneLens('plate', bw), bz = a ? CZ + 1 - w / 2 : CZ - (w - 1) / 2;
+      var pl = {}; KINDS.plate.sizes.forEach(function (s) { if (s[2] === bw) pl[s[0]] = 0; else if (s[0] === bw && pl[s[2]] == null) pl[s[2]] = 1; });
+      var run0 = Object.keys(pl).length ? fillRun(len, pl, []) : null;
+      if (run0) { var bx = 0; run0.forEach(function (l) { out.push(plateP(x0 + bx, by, bz, l, bw, c)); bx += l; if (bx < len) bSeams[bx] = 1; }); }
+      else {   // 3 wide: 6x3 plates, the rest per lane
+        var bx2 = 0;
+        while (bx2 + 6 <= len) { out.push(plateP(x0 + bx2, by, bz, 6, 3, c)); bx2 += 6; if (bx2 < len) bSeams[bx2] = 1; }
+        if (bx2 < len) { var rest = fillRun(len - bx2, { 1: 0, 2: 0, 4: 0 }, []); lanes.forEach(function (ln) { var xx = bx2; rest.forEach(function (l) { out.push(plateP(x0 + xx, by, ln[0], l, 1, c)); xx += l; if (xx < len) bSeams[xx] = 1; }); }); }
+      }
+    }
+    // courses, bottom up: every seam avoids the seams of the layer just below
+    var below = bSeams, belowIsBinder = h === 1;
+    for (var k = 0; k < h; k++) {
+      var nk = endPiece(noseT, k, lanes[0][1], true), tk = endPiece(tailT, k, lanes[0][1], false);
+      var forb = []; for (var q = 0; q <= len; q++) forb.push(below[q] ? 1 : 0);
+      if (k === 1 && binder && h > 1) for (q = 0; q <= len; q++) if (bSeams[q]) forb[q] = 1;
+      var mine = {};
+      for (var li = 0; li < lanes.length; li++) {
+        var lr = lanePieces(lanes[li][0], lanes[li][1], k, nk, tk, nk ? nk.l : 0, tk ? tk.l : 0, forb);
+        if (!lr) return null;
+        lr.ps.forEach(function (p) { out.push(p); }); lr.seams.forEach(function (sm) { mine[sm] = 1; });
+      }
+      // the next course must also avoid the binder seams when the binder lies right under it
+      below = mine; if (k === 0 && binder && h > 1) { for (var bs in bSeams) below[bs] = 1; }
+    }
+    if (o.cockpit) {
+      var top = cy[h - 1] + 3, nkT = endPiece(noseT, h - 1, lanes[0][1], true), gl = 3, gx = x0 + len - (nkT ? nkT.l : 0) - gl - 1;
+      var gw = a ? 2 : 1;
+      if (top + 3 <= GY && gx >= x0) out.push({ k: 'glass', x: gx, y: top, z: a ? CZ : CZ, sx: gl, sy: 3, sz: gw, r: 0, u: 0, c: 0 });
+    }
+    var half = [], centre = [];
+    out.forEach(function (p) { if (!KINDS[p.k].colorable) p.c = 0; var m = mirrorPiece(p, a); (m ? half : centre).push(p); });
+    var res = withMirrors(half, centre, a);
+    if (looseCount(res)) return null;
+    return res;
+  }
+
+  /* ---------- tail: a two-layer tailplane (the wing builder without sweep, taper or ailerons), elevators, fin(s) and rudder(s) ---------- */
+  function makeTail(params) {
+    var o = normShape('tail', params), a = o.axis;
+    var wo = { axis: a, span: o.span, chord: o.chord, tip: o.chord, sweep: 0, ailerons: false, root: false, x: o.x, y: o.y, c: o.c, c2: o.c };
+    var r, inf, ps, half = [], centre = [];
+    if (a && o.span === 2) {   // the narrowest even tailplane: two middle columns, two layers laid across each other
+      var X = clamp(o.x, o.chord - 1, GX - 1), xb0 = X - o.chord + 1, y = clamp(o.y, 0, GY - 2), Lp = { 2: [2], 3: [2, 1], 4: [4] }[o.chord], Upp = { 2: [1, 1], 3: [1, 2], 4: [2, 2] }[o.chord];
+      ps = []; [[Lp, y], [Upp, y + 1]].forEach(function (L) { var xx = X + 1; L[0].forEach(function (d) { xx -= d; ps.push(plateP(xx, L[1], CZ, d, 2, o.c)); }); });
+      inf = { h: 1, xBack: xb0, yL: y, yU: y + 1 };
+    } else {
+      r = wingCore(wo, true); if (!r) return [];
+      inf = r.info; ps = r.pieces;
+    }
+    var xb = inf.xBack, h = inf.h;
+    if (o.elevator && xb - 1 >= 0) {
+      if (a && o.span === 2) centre.push({ k: 'ctrl', x: xb - 1, y: inf.yL, z: CZ, sx: 1, sy: 1, sz: 2, r: 0, u: 0, c: o.c2 });
+      else { var le = Math.min(4, h); if (le >= 1) half.push({ k: 'ctrl', x: xb - 1, y: inf.yL, z: CZ + 1, sx: 1, sy: 1, sz: le, r: 0, u: 0, c: o.c2 }); }
+    }
+    var fh = o.fin;
+    if (fh > 0 && inf.yU + 1 + 3 * fh <= GY) {
+      var fl = { 1: [2, 1], 2: [3, 2], 3: [3, 4, 2], 4: [4] }[fh], fx = 0;
+      fl.forEach(function (l) { if (!fx && (l <= o.chord || l === fl[fl.length - 1])) fx = l; });
+      var fz = a ? CZ + Math.max(1, Math.min(h, o.span / 2)) : CZ, fy = inf.yU + 1;
+      // twin fins (axis 1) stand one stud back over the trailing edge, so they bury little of the tailplane
+      var fin = { k: 'fin', x: a && fx >= 2 && xb >= 2 ? xb - 1 : xb, y: fy, z: fz, sx: fx, sy: 3 * fh, sz: 1, r: 0, u: 0, c: o.c };
+      if (fin.x + fin.sx > GX) fin.x = GX - fin.sx;
+      (a ? half : centre).push(fin);
+      if (o.rudder && fin.x - 1 >= 0) (a ? half : centre).push({ k: 'rudder', x: fin.x - 1, y: fy, z: fz, sx: 1, sy: 3 * Math.min(3, fh), sz: 1, r: 0, u: 0, c: o.c2 });
+    }
+    var res = ps.concat(withMirrors(half, centre, a));
+    if (looseCount(res)) return tagAll(ps, o.g);
+    return tagAll(res, o.g);
+  }
+
+
+  /* ---------- lockLoose: covering plates over the seams of loose pieces ---------- */
+  // Never moves or removes a piece; adds plates (mirror pairs about state.axis) above or below seams so loose pieces join the body.
+  var LL_FP = PL_FP.slice().sort(function (p, q) { return q[0] * q[1] - p[0] * p[1]; });
+  function lockLoose(pieces, state) {
+    var axis = axisOf(state && state.axis), src = Array.isArray(pieces) ? pieces : [];
+    var W = src.map(function (p) { return p; }), added = [], n0 = W.length;
+    var occ = new Int16Array(NC).fill(-1), ok = new Uint8Array(4096), i, t;
+    var uf = [], mass = [];
+    function fd(v) { while (uf[v] !== v) { uf[v] = uf[uf[v]]; v = uf[v]; } return v; }
+    function un(p, q) { p = fd(p); q = fd(q); if (p !== q) { uf[p] = q; mass[q] += mass[p]; } }
+    // occupancy and stud joints of the given pieces (invalid or overlapping ones are ignored, as analyze does)
+    for (i = 0; i < W.length && i < 4000; i++) {
+      uf.push(i); mass.push(0);
+      var p = W[i]; if (!validPiece(p)) continue;
+      var cc = cellsOf(p, []), clash = false;
+      for (t = 0; t < cc.length; t++) if (occ[cc[t]] >= 0) { clash = true; break; }
+      if (clash) continue;
+      ok[i] = 1; mass[i] = pieceMass(p);
+      for (t = 0; t < cc.length; t++) occ[cc[t]] = i;
+    }
+    function joinCells(id) {   // union a piece with everything it holds by studs or clips
+      var p = W[id], cc = cellsOf(p, []);
+      for (var u = 0; u < cc.length; u++) {
+        var c = cc[u], x = c % GX, y = ((c / GX) | 0) % GY, z = (c / (GX * GY)) | 0, b;
+        if (y + 1 < GY && (b = occ[c + GX]) >= 0 && b !== id && studHold(p, W[b]) > 0) un(id, b);
+        if (y > 0 && (b = occ[c - GX]) >= 0 && b !== id && studHold(W[b], p) > 0) un(id, b);
+        var nb = [x + 1 < GX ? c + 1 : -1, z + 1 < GZ ? c + GX * GY : -1, x > 0 ? c - 1 : -1, z > 0 ? c - GX * GY : -1];
+        for (var d = 0; d < 4; d++) if (nb[d] >= 0 && (b = occ[nb[d]]) >= 0 && b !== id && (sideHold(p, d) > 0 || sideHold(W[b], (d + 2) & 3) > 0)) un(id, b);
+      }
+    }
+    for (i = 0; i < W.length; i++) if (ok[i]) joinCells(i);
+    function bodyRoot() { var br = -1, bm = -1; for (var q = 0; q < W.length; q++) { if (!ok[q] || fd(q) !== q) continue; if (mass[q] > bm + 1e-9) { bm = mass[q]; br = q; } } return br; }
+    function looseList() { var br = bodyRoot(), out = []; for (var q = 0; q < W.length; q++) if (ok[q] && fd(q) !== br) out.push(q); return out; }
+    var start = looseList().length;
+    // a symmetric plane stays symmetric: then only mirror pairs (or centred plates) are added
+    var symIn = true, keys = {};
+    for (i = 0; i < n0; i++) if (ok[i]) keys[W[i].k + ',' + W[i].x + ',' + W[i].y + ',' + W[i].z + ',' + W[i].sx + ',' + W[i].sy + ',' + W[i].sz] = 1;
+    for (i = 0; i < n0 && symIn; i++) if (ok[i]) { var mi = mirrorPiece(W[i], axis); if (mi && !keys[mi.k + ',' + mi.x + ',' + mi.y + ',' + mi.z + ',' + mi.sx + ',' + mi.sy + ',' + mi.sz]) symIn = false; }
+    // groups a plate at rectangle (x,y,z,dx,dz) would join: pieces right under it (not tiles) and right over it
+    var tmark = new Int32Array(8192), tst = 0, tl = [];
+    function touched(x, y, z, dx, dz) {
+      tst++; tl.length = 0;
+      for (var zz = z; zz < z + dz; zz++) for (var xx = x; xx < x + dx; xx++) {
+        var c = cidx(xx, y, zz), b;
+        if (y > 0 && (b = occ[c - GX]) >= 0 && W[b].k !== 'tile') { var r = fd(b); if (tmark[r] !== tst) { tmark[r] = tst; tl.push(r); } }
+        if (y + 1 < GY && (b = occ[c + GX]) >= 0) { var r2 = fd(b); if (tmark[r2] !== tst) { tmark[r2] = tst; tl.push(r2); } }
+      }
+      return tl.length > 1 ? tl : null;
+    }
+    function free(x, y, z, dx, dz, also) {
+      if (x < 0 || z < 0 || y < 0 || x + dx > GX || z + dz > GZ || y >= GY) return false;
+      for (var zz = z; zz < z + dz; zz++) for (var xx = x; xx < x + dx; xx++) {
+        if (occ[cidx(xx, y, zz)] >= 0) return false;
+        if (also && xx >= also.x && xx < also.x + also.sx && zz >= also.z && zz < also.z + also.sz) return false;
+      }
+      return true;
+    }
+    function gainOf(g, br) {   // pieces that would join the body (or, failing that, a merge of loose groups: a small step)
+      if (!g || g.indexOf(br) < 0) return 0;
+      var s = 0; for (var k = 0; k < g.length; k++) if (g[k] !== br) s += sizes[g[k]];
+      return s;
+    }
+    var sizes = null;
+    var guard = 0;
+    for (;;) {
+      if (++guard > 300) break;
+      var br = bodyRoot(), lo = looseList(); if (!lo.length) break;
+      sizes = new Float64Array(W.length + 2); for (i = 0; i < W.length; i++) if (ok[i] && i < n0) sizes[fd(i)]++;
+      // loose groups near the body (a cell of theirs within one step of a body cell, layers included): only they can be locked
+      var near = {};
+      for (var li0 = 0; li0 < lo.length; li0++) {
+        var r0 = fd(lo[li0]); if (near[r0]) continue;
+        var pc0 = cellsOf(W[lo[li0]], []);
+        for (var u0 = 0; u0 < pc0.length && !near[r0]; u0++) {
+          var cx = pc0[u0] % GX, cy = ((pc0[u0] / GX) | 0) % GY, cz = (pc0[u0] / (GX * GY)) | 0;
+          for (var ddx = -1; ddx <= 1 && !near[r0]; ddx++) for (var ddy = -1; ddy <= 1 && !near[r0]; ddy++) for (var ddz = -1; ddz <= 1; ddz++) {
+            var X1 = cx + ddx, Y1 = cy + ddy, Z1 = cz + ddz; if (X1 < 0 || Y1 < 0 || Z1 < 0 || X1 >= GX || Y1 >= GY || Z1 >= GZ) continue;
+            var o1 = occ[cidx(X1, Y1, Z1)]; if (o1 >= 0 && fd(o1) === br) { near[r0] = 1; break; }
+          }
+        }
+      }
+      // seams: a loose piece's cell beside a cell of a piece in another group, on the same layer (a few cell pairs per pair of pieces)
+      var best = null, seen = {}, pairs = {}, cands = [];
+      for (var li = 0; li < lo.length && li < 1500; li++) {
+        var P = W[lo[li]], pr = fd(lo[li]); if (!near[pr]) continue;
+        var pc = cellsOf(P, []);
+        for (t = 0; t < pc.length; t++) {
+          var c0 = pc[t], x0 = c0 % GX, y0 = ((c0 / GX) | 0) % GY, z0 = (c0 / (GX * GY)) | 0;
+          var nbs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+          for (var d = 0; d < 4; d++) {
+            var nx = x0 + nbs[d][0], nz = z0 + nbs[d][1]; if (nx < 0 || nz < 0 || nx >= GX || nz >= GZ) continue;
+            var q = occ[cidx(nx, y0, nz)]; if (q < 0 || fd(q) === pr || !near[fd(q)] && fd(q) !== br) continue;   // a seam against the body or a piece near it
+            // a cover above the seam (layer y0+1, studs into P's top) when P's top is here, or below it (layer y0-1) when P's bottom is here
+            var lays = [];
+            if (y0 === P.y + P.sy - 1 && W[lo[li]].k !== 'tile') lays.push(y0 + 1);
+            if (y0 === P.y) lays.push(y0 - 1);
+            for (var lk = 0; lk < lays.length; lk++) {
+              var ly = lays[lk], skey = Math.min(c0, cidx(nx, y0, nz)) + ',' + Math.max(c0, cidx(nx, y0, nz)) + ',' + ly, pk = lo[li] + ',' + q + ',' + ly;
+              if (seen[skey] || (pairs[pk] || 0) >= 3) continue; seen[skey] = 1; pairs[pk] = (pairs[pk] || 0) + 1;
+              for (var f = 0; f < LL_FP.length; f++) {
+                var dx = LL_FP[f][0], dz = LL_FP[f][1], xa = Math.max(x0, nx) - dx + 1, xb = Math.min(x0, nx), za = Math.max(z0, nz) - dz + 1, zb = Math.min(z0, nz);
+                // across the seam the plate is centred on it (give or take a stud)
+                if (nx !== x0) { var cxm = Math.round((x0 + nx + 1) / 2 - dx / 2); xa = Math.max(xa, cxm - 1); xb = Math.min(xb, cxm + 1); }
+                else { var czm = Math.round((z0 + nz + 1) / 2 - dz / 2); za = Math.max(za, czm - 1); zb = Math.min(zb, czm + 1); }
+                for (var px = xa; px <= xb; px++) for (var pz = za; pz <= zb; pz++) {
+                  if (!free(px, ly, pz, dx, dz)) continue;
+                  var gn = gainOf(touched(px, ly, pz, dx, dz), br); if (gn <= 0) continue;
+                  var cand = plateP(px, ly, pz, dx, dz, P.c | 0), m = mirrorPiece(cand, axis), gm = 0, sym = 1;
+                  if (m) {
+                    if (free(m.x, m.y, m.z, m.sx, m.sz, cand)) gm = gainOf(touched(m.x, m.y, m.z, m.sx, m.sz), br);
+                    else sym = 0;
+                  }
+                  if (!sym && symIn) continue;
+                  // prefer: more pieces joined, symmetric, fewer and larger plates, centred on the seam
+                  var sup = 0; for (var sz2 = pz; sz2 < pz + dz; sz2++) for (var sx2 = px; sx2 < px + dx; sx2++) { var cs = cidx(sx2, ly, sz2); if ((ly > 0 && occ[cs - GX] >= 0) || (ly + 1 < GY && occ[cs + GX] >= 0)) sup++; }
+                  var score = (gn + gm) * 100 + sym * 50 + sup - 3 * (dx * dz - sup) - Math.abs(px + dx / 2 - (x0 + nx + 1) / 2) - Math.abs(pz + dz / 2 - (z0 + nz + 1) / 2);
+                  cands.push({ score: score, p: cand, m: m && sym ? m : null });
+                  if (!best || score > best.score) best = cands[cands.length - 1];
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!best) break;
+      // the best cover first, then any other that still joins something to the body and does not clash (fewer rounds on big planes)
+      cands.sort(function (p, q) { return q.score - p.score; });
+      for (var cj = 0; cj < cands.length && cj < 400; cj++) {
+        var cd = cands[cj], b2 = bodyRoot();
+        if (!free(cd.p.x, cd.p.y, cd.p.z, cd.p.sx, cd.p.sz) || (cd.m && !free(cd.m.x, cd.m.y, cd.m.z, cd.m.sx, cd.m.sz, cd.p))) continue;
+        var tg = touched(cd.p.x, cd.p.y, cd.p.z, cd.p.sx, cd.p.sz), useful = tg && tg.indexOf(b2) >= 0;
+        if (!useful && cd.m) { tg = touched(cd.m.x, cd.m.y, cd.m.z, cd.m.sx, cd.m.sz); useful = tg && tg.indexOf(b2) >= 0; }
+        if (!useful) continue;
+        [cd.p, cd.m].forEach(function (np) {
+          if (!np) return;
+          var id = W.length; W.push(np); added.push(np); uf.push(id); mass.push(pieceMass(np)); ok[id] = 1;
+          cellsOf(np, []).forEach(function (c) { occ[c] = id; });
+          joinCells(id);
+        });
+      }
+    }
+    var left = looseList().length;
+    return { pieces: W.slice(), added: added, fixed: Math.max(0, start - left), left: left };
+  }
+
   BF.core = {
     GX: GX, GY: GY, GZ: GZ, CZ: CZ, CELL: CELL, COLORS: COLORS, KINDS: KINDS, KIND_ORDER: KIND_ORDER, GROUPS: GROUPS,
     RAMPS: RAMPS, TEMPLATES: TEMPLATES, WEATHERS: WEATHERS,
@@ -2031,7 +2802,8 @@ var BF = (typeof window !== 'undefined') ? (window.BF = window.BF || {}) : {};
     mirrorPiece: mirrorPiece, attaches: attaches, analyze: analyze, createFlight: createFlight, step: step, payout: payout, tip: tip,
     rollWeather: rollWeather, airAt: airAt, thermals: thermals,
     LY: LY, LAYER: LAYER, CHALLENGES: CHALLENGES, challengeCheck: challengeCheck, makeWeather: makeWeather, finishFlight: finishFlight,
-    challengeValue: challengeValue, medalTotal: medalTotal
+    challengeValue: challengeValue, medalTotal: medalTotal,
+    axisZ: axisZ, SHAPES: SHAPES, shapeRanges: shapeRanges, normShape: normShape, makeWing: makeWing, makeBody: makeBody, makeTail: makeTail, lockLoose: lockLoose
   };
 })();
 if (typeof module !== 'undefined') module.exports = BF.core;

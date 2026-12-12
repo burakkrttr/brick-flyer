@@ -298,6 +298,34 @@ window.BF = window.BF || {};
       n.connect(f); f.connect(g); g.connect(out); n2.connect(f2); f2.connect(g2); g2.connect(out);
       start(n, ctx.currentTime); start(n2, ctx.currentTime); start(lfo, ctx.currentTime);
       return function (p) { setP(f.frequency, 900 + 900 * p); return 0.16 * (0.4 + 0.6 * p); };
+    },
+    // v6.2 engines
+    electric: function (v, out) {   // a soft motor whine with a faint vibrato
+      var o = osc(v, 'sine', 700), o2 = osc(v, 'triangle', 350), g2 = gain(v, 0.25), vib = osc(v, 'sine', 6), vg = gain(v, 6);
+      vib.connect(vg); vg.connect(o.frequency); o.connect(out); o2.connect(g2); g2.connect(out);
+      start(o, ctx.currentTime); start(o2, ctx.currentTime); start(vib, ctx.currentTime);
+      return function (p) { setP(o.frequency, 520 + 520 * p); setP(o2.frequency, 260 + 260 * p); return 0.035 * (0.4 + 0.6 * p); };
+    },
+    pusher: function (v, out) { return ENGINES.prop(v, out); },
+    fan: function (v, out) {   // breathy hum: band-passed air plus a low tone
+      var n = noise(v, true), f = filt(v, 'bandpass', 800, 0.8), g = gain(v, 1), o = osc(v, 'sine', 110), go = gain(v, 0.35), lfo = osc(v, 'sine', 3), lg = gain(v, 0.15);
+      lfo.connect(lg); lg.connect(g.gain); n.connect(f); f.connect(g); g.connect(out); o.connect(go); go.connect(out);
+      start(n, ctx.currentTime); start(o, ctx.currentTime); start(lfo, ctx.currentTime);
+      return function (p) { setP(f.frequency, 600 + 900 * p); setP(o.frequency, 90 + 70 * p); return 0.08 * (0.35 + 0.65 * p); };
+    },
+    ramjet: function (v, out) {   // rough roar: low rumble that stutters, plus a broad hiss
+      var n = noise(v, true), f = filt(v, 'lowpass', 380, 1.2), g = gain(v, 1.3), n2 = noise(v, true), f2 = filt(v, 'bandpass', 1300, 0.5), g2 = gain(v, 0.6);
+      var lfo = osc(v, 'sawtooth', 17), lg = gain(v, 0.5);
+      lfo.connect(lg); lg.connect(g.gain);
+      n.connect(f); f.connect(g); g.connect(out); n2.connect(f2); f2.connect(g2); g2.connect(out);
+      start(n, ctx.currentTime); start(n2, ctx.currentTime); start(lfo, ctx.currentTime);
+      return function (p) { setP(f.frequency, 300 + 500 * p); setP(lfo.frequency, 13 + 14 * p); return 0.13 * (0.4 + 0.6 * p); };
+    },
+    booster: function (v, out) {   // steady hiss over a soft rumble
+      var n = noise(v, true), f = filt(v, 'highpass', 1800, 0.5), g = gain(v, 0.8), n2 = noise(v, true), f2 = filt(v, 'lowpass', 200, 0.7), g2 = gain(v, 1.1);
+      n.connect(f); f.connect(g); g.connect(out); n2.connect(f2); f2.connect(g2); g2.connect(out);
+      start(n, ctx.currentTime); start(n2, ctx.currentTime);
+      return function (p) { return 0.12 * (0.6 + 0.4 * p); };
     }
   };
 

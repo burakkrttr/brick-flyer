@@ -22,6 +22,11 @@
 .bff-fuel-bar{height:10px;border-radius:6px;background:#e3e9f1;border:2px solid var(--ink,#18202e);overflow:hidden;margin-top:2px}
 .bff-fuel-bar i{display:block;height:100%;width:100%;background:var(--yellow,#f7c614);transition:width .15s linear}
 .bff-fuel.low .bff-fuel-bar i{background:var(--red,#d9291c)}
+.bff-energy{display:flex;gap:10px}
+.bff-energy>.bff-fuel{flex:1 1 0;min-width:0}
+.bff-charge .bff-fuel-bar i{background:#3cc45a}
+.bff-charge.low .bff-fuel-bar i{background:var(--red,#d9291c)}
+.bff-eng-state.wait{background:#f0a422;color:#2a1c00}
 .bff-eng-state{margin-top:7px;display:inline-block;font-size:12px;font-weight:800;padding:2px 9px;border-radius:999px;background:var(--green,#2f9e4d);color:#fff}
 .bff-eng-state.off{background:#d5dbe4;color:var(--muted,#5b667a)}
 

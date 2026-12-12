@@ -2,12 +2,14 @@
 
 A 3D browser game: sculpt a plane from toy bricks, launch it from a ramp and fly it as far as you can.
 
-- **Build freely.** 38 kinds of bricks in many sizes and 14 colours on a 36 x 29 stud plate. Plates are a third of a brick high.
+- **Build freely.** 44 kinds of bricks in many sizes and 14 colours on a 36 x 29 stud plate. Plates are a third of a brick high.
+- **Quick-build tools.** Shape a body, a wing or a tail with sliders and a live preview, then keep editing it brick by brick. Layer mode, Move and "Lock loose pieces" make placing easier.
 - **Bricks hold only through studs.** Side-by-side pieces are loose; overlap layers, or use struts and braces.
 - **The shape decides the flight.** Weight, balance, lift, drag and wing strength are worked out from what you build. Long thin wings glide far; unsupported ones snap.
 - **Full 3D flying.** Pitch, roll and yaw, with an optional flight assist.
 - **Weather.** Wind, rising air, rain, storms, fog and night, with a forecast before each flight.
 - **Challenges.** 18 challenges with bronze, silver and gold medals.
+- **Engines.** Eleven of them, from a free rubber-band motor to electric motors, ducted fans, ramjets and jets.
 - **Progress.** Coins buy taller ramps and stronger engines. Everything else is free.
 
 ## Play
@@ -49,6 +51,7 @@ The empty `.nojekyll` file tells GitHub Pages to serve the files as they are.
 | `builder.js` | The 3D hangar editor |
 | `core.js` | Game rules and flight physics (no DOM, also runs in Node) |
 | `render.js` | Brick meshes and icons |
+| `shapes.js`, `shapes.css` | Quick-build tools for body, wing and tail |
 | `flight.js`, `flight.css` | The flight view |
 | `sound.js` | Synthesised sound (WebAudio) |
 | `vendor/three.min.js` | three.js r128 (MIT licence) |

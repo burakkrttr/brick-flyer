@@ -62,7 +62,7 @@ window.BF = window.BF || {};
   var FIX = {
     metal: '#9aa5b4', metalBand: '#5f6977', glass: '#a6d9fb', wood: '#d9a066', band: '#7a3a1c', red: '#d9291c', white: '#f1f4f8',
     dark: '#2d323b', steel: '#b8c0cb', yellow: '#f7c614', tyre: '#22252b', hub: '#dfe4ea', orange: '#ef6a25', pink: '#ee4a7c',
-    blade: '#33383f', blue: '#1c6fd0', grey: '#8a94a2'
+    blade: '#33383f', blue: '#1c6fd0', grey: '#8a94a2', green: '#3cc45a'
   };
 
   /* ---------- materials (shared) ---------- */
@@ -429,7 +429,7 @@ window.BF = window.BF || {};
     return list.map(function (s) { return part(cylY(14), M(s[0], s[1] + STUD_H / 2, s[2], STUD_R, STUD_H, STUD_R), c); });
   }
 
-  function propDyn(at, R, blades, bladeHex, tipHex, hubHex, hubR) {
+  function propDyn(at, R, blades, bladeHex, tipHex, hubHex, hubR, back) {
     var parts = [];
     for (var i = 0; i < blades; i++) {
       var a = i / blades * PI * 2;
@@ -437,7 +437,9 @@ window.BF = window.BF || {};
       parts.push(part(chamferBox(0.08, R * 0.82, 0.22, 0.03), new THREE.Matrix4().makeRotationX(a).multiply(M(-0.04, R * 0.1, -0.11, 1, 1, 1, 0, 0.35, 0)), bladeHex));
       parts.push(part(chamferBox(0.09, R * 0.14, 0.23, 0.03), new THREE.Matrix4().makeRotationX(a).multiply(M(-0.045, R * 0.88, -0.115, 1, 1, 1, 0, 0.35, 0)), tipHex));
     }
-    parts.push(part(coneY(16), M(0.1 + hubR * 0.6, 0, 0, hubR, hubR * 1.4, hubR, 0, 0, RZ90), hubHex));
+    // spinner: points forward, or backward on a pusher
+    if (back) parts.push(part(coneY(16), M(-0.1 - hubR * 0.6, 0, 0, hubR, hubR * 1.4, hubR, 0, 0, -RZ90), hubHex));
+    else parts.push(part(coneY(16), M(0.1 + hubR * 0.6, 0, 0, hubR, hubR * 1.4, hubR, 0, 0, RZ90), hubHex));
     return { type: 'prop', at: at, parts: parts, R: R };
   }
   function flameDyn(at, len, rad) {
@@ -793,6 +795,94 @@ window.BF = window.BF || {};
       dyn: [propDyn([1.98, cy, cz], 1.45, 3, FIX.blade, FIX.yellow, FIX.red, 0.3), flameDyn([0.05, cy - 1.0, cz - 0.9], 0.9, 0.14), flameDyn([0.05, cy - 1.0, cz + 0.9], 0.9, 0.14)]
     };
   };
+  /* ---------- v6.2 engines and the battery ---------- */
+  K.electric = function (L, H, W) {   // compact motor can, cable and terminal block at the back, small two-blade propeller
+    var cy = H / 2, cz = W / 2, parts = [
+      box(0.3, 0.02, 0.22, 1.5, 0.14, W - 0.22, 0.03, FIX.grey),                                                   // mounting foot
+      part(cylY(18), M(1.0, cy, cz, 0.34, 0.95, 0.34, 0, 0, RZ90), FIX.blue),                                        // motor can
+      part(cylY(18), M(1.5, cy, cz, 0.3, 0.1, 0.3, 0, 0, RZ90), FIX.steel, 'metal'),                                 // front bell
+      part(cylY(10), M(1.62, cy, cz, 0.07, 0.2, 0.07, 0, 0, RZ90), FIX.steel, 'metal')                               // shaft
+    ];
+    for (var i = 0; i < 4; i++) parts.push(part(cylY(18), M(0.68 + i * 0.2, cy, cz, 0.355, 0.05, 0.355, 0, 0, RZ90), FIX.dark));   // cooling rings
+    parts.push(box(0.1, cy - 0.2, cz - 0.24, 0.5, cy + 0.2, cz + 0.24, 0.04, FIX.dark));                              // terminal block
+    parts.push(part(cylY(8), M(0.3, cy + 0.27, cz - 0.11, 0.06, 0.16, 0.06), FIX.red));                               // + terminal
+    parts.push(part(cylY(8), M(0.3, cy + 0.27, cz + 0.11, 0.06, 0.16, 0.06), FIX.white));                             // - terminal
+    // cables: leave the block backwards and bend down to the mount
+    parts.push(part(cylY(8), M(0.1, cy - 0.05, cz - 0.11, 0.045, 0.34, 0.045, 0, 0, 0.5), FIX.red, 'matte'));
+    parts.push(part(cylY(8), M(0.1, cy - 0.05, cz + 0.11, 0.045, 0.34, 0.045, 0, 0, 0.5), FIX.tyre, 'matte'));
+    parts.push(box(1.12, cy + 0.3, cz - 0.07, 1.4, cy + 0.36, cz + 0.07, 0.01, FIX.yellow));                          // lightning label
+    return { parts: parts, studs: [], dyn: [propDyn([1.74, cy, cz], 0.66, 2, FIX.blade, FIX.blue, FIX.white, 0.12)] };
+  };
+  K.pusher = function (L, H, W) {   // nacelle with its nose forward; the propeller turns at the rear (-X) end
+    var cy = H / 2, cz = W / 2, parts = [
+      part(cylY(18), M(1.0, cy, cz, 0.36, 1.2, 0.36, 0, 0, RZ90), FIX.white),                                        // nacelle
+      part(coneY(18), M(1.84, cy, cz, 0.36, 0.48, 0.36, 0, 0, RZ90), FIX.white),                                     // rounded nose
+      part(cylY(18), M(1.5, cy, cz, 0.37, 0.12, 0.37, 0, 0, RZ90), FIX.orange),                                      // stripe
+      part(frustY(16, 0.6), M(0.32, cy, cz, 0.3, 0.16, 0.3, 0, 0, -RZ90), FIX.dark, 'metal'),                        // tail cone to the shaft
+      box(0.5, 0.02, cz - 0.2, 1.6, 0.16, cz + 0.2, 0.03, FIX.grey),                                                // pylon foot
+      part(cylY(8), M(1.15, cy + 0.36, cz, 0.08, 0.1, 0.08), FIX.dark)                                               // filler cap
+    ];
+    return { parts: parts, studs: [], dyn: [propDyn([0.2, cy, cz], 0.72, 3, FIX.blade, FIX.orange, FIX.orange, 0.13, true)] };
+  };
+  K.fan = function (L, H, W) {   // short, wide oval duct with a many-bladed fan inside
+    var cy = H / 2, cz = W / 2, ry = H * 0.47, rz = W * 0.47, parts = [
+      part(tubeY(28, 1), M(L / 2, cy, cz, ry, L - 0.2, rz, 0, 0, RZ90), FIX.yellow),                               // duct, open both ends
+      part(torus(0.1, 8, 28), M(L - 0.12, cy, cz, rz * 0.97, ry * 0.97, 0.6, 0, PI / 2, 0), FIX.dark),       // intake lip
+      part(cylY(14), M(0.75, cy, cz, 0.16, 0.9, 0.16, 0, 0, RZ90), FIX.dark, 'metal'),                               // motor pod in the middle
+      part(coneY(14), M(0.2, cy, cz, 0.16, 0.22, 0.16, 0, 0, -RZ90), FIX.dark, 'metal')                              // tail cone
+    ];
+    for (var i = 0; i < 4; i++) {   // stator vanes behind the fan
+      var a = i * PI / 2 + PI / 4;
+      parts.push(part(chamferBox(0.32, 1, 0.05, 0.01), new THREE.Matrix4().makeTranslation(0.5, cy, cz).multiply(new THREE.Matrix4().makeRotationX(a)).multiply(M(0, 0.1, -0.025, 1, ry * 0.85, 1)), FIX.grey, 'metal'));
+    }
+    var fanD = propDyn([L - 0.55, cy, cz], ry * 0.92, 9, FIX.steel, FIX.steel, FIX.red, 0.13);
+    fanD.scale = [1, 1, rz / ry];   // the round fan is stretched to fill the oval duct
+    return { parts: parts, studs: [], dyn: [fanD] };
+  };
+  K.ramjet = function (L, H, W) {   // slim open tube with an inlet spike; flame only while lit
+    var cy = H / 2, cz = W / 2, parts = [
+      part(tubeY(20, 1), M(1.4, cy, cz, 0.34, 2.4, 0.34, 0, 0, RZ90), FIX.steel, 'metal'),                           // tube
+      part(torus(0.1, 8, 20), M(2.6, cy, cz, 0.33, 0.33, 0.33, 0, PI / 2, 0), FIX.dark, 'metal'),                     // intake lip
+      part(coneY(16), M(2.78, cy, cz, 0.2, 0.62, 0.2, 0, 0, RZ90), FIX.red),                                         // intake cone (shock spike)
+      part(cylY(12), M(2.3, cy, cz, 0.12, 0.5, 0.12, 0, 0, RZ90), FIX.dark, 'metal'),                                // spike body
+      part(cylY(20), M(1.85, cy, cz, 0.36, 0.1, 0.36, 0, 0, RZ90), FIX.red),                                         // bands
+      part(cylY(20), M(0.75, cy, cz, 0.36, 0.1, 0.36, 0, 0, RZ90), FIX.red),
+      part(frustY(18, 0.8), M(0.12, cy, cz, 0.37, 0.24, 0.37, 0, 0, -RZ90), FIX.dark, 'metal'),                      // flared nozzle
+      box(0.6, 0.02, cz - 0.12, 2.2, 0.18, cz + 0.12, 0.03, FIX.grey)                                               // strut
+    ];
+    return { parts: parts, studs: [], dyn: [flameDyn([0.02, cy, cz], 1.5, 0.27)] };
+  };
+  K.booster = function (L, H, W) {   // long solid rocket: banded casing, nose cap, nozzle; steady flame
+    var cy = H / 2, cz = W / 2, parts = [
+      part(cylY(18), M(L / 2 - 0.2, cy, cz, 0.42, L - 0.9, 0.42, 0, 0, RZ90), FIX.white),                            // casing
+      part(sphere(18, 10), M(L - 0.66, cy, cz, 0.5, 0.42, 0.42), FIX.white),                                          // rounded nose cap
+      part(coneY(12), M(L - 0.12, cy, cz, 0.1, 0.18, 0.1, 0, 0, RZ90), FIX.orange)                                   // tip
+    ];
+    [0.75, 1.6, 2.45].forEach(function (x) { parts.push(part(cylY(18), M(x, cy, cz, 0.43, 0.12, 0.43, 0, 0, RZ90), FIX.dark)); });   // segment joints
+    parts.push(part(cylY(18), M(3.05, cy, cz, 0.425, 0.26, 0.425, 0, 0, RZ90), FIX.orange));                         // band
+    parts.push(part(frustY(16, 0.55), M(0.18, cy, cz, 0.36, 0.34, 0.36, 0, 0, -RZ90), FIX.dark, 'metal'));            // nozzle
+    parts.push(box(0.9, 0.02, cz - 0.14, 3.0, 0.14, cz + 0.14, 0.03, FIX.grey));                                      // attach rail
+    var fl = flameDyn([0.0, cy, cz], 2.3, 0.33);
+    fl.steady = true;
+    return { parts: parts, studs: [], dyn: [fl] };
+  };
+  K.battery = function (L, H, W) {   // dark case, label wrap with a charge stripe, + and - terminal caps on top
+    var parts = [box(G, 0.004, G, L - G, H - 0.004, W - G, 0.05, '#2a2f38')];
+    parts.push(box(G - 0.01, H * 0.22, G - 0.01, L - G + 0.01, H * 0.62, W - G + 0.01, 0.02, FIX.blue));             // label wrap
+    parts.push(box(G - 0.018, H * 0.32, G - 0.018, G + (L - 2 * G) * 0.7, H * 0.52, W - G + 0.018, 0.01, FIX.green)); // charge stripe
+    for (var k = 0; k < W; k++) {
+      parts.push(part(cylY(12), M(L > 1 ? 0.5 : 0.5, H + 0.03, k + 0.5, 0.17, 0.08, 0.17), FIX.red));               // + cap
+      parts.push(part(cylY(8), M(L > 1 ? 0.5 : 0.5, H + 0.08, k + 0.5, 0.09, 0.04, 0.09), FIX.steel, 'metal'));
+      if (L > 1) {
+        parts.push(part(cylY(12), M(L - 0.5, H + 0.03, k + 0.5, 0.17, 0.08, 0.17), FIX.dark));                       // - cap
+        parts.push(part(cylY(8), M(L - 0.5, H + 0.08, k + 0.5, 0.09, 0.04, 0.09), FIX.steel, 'metal'));
+      }
+    }
+    // a small plus sign on the side
+    parts.push(box(0.2, H * 0.72, W - G - 0.004, 0.42, H * 0.78, W - G + 0.006, 0.005, FIX.white));
+    parts.push(box(0.28, H * 0.66, W - G - 0.004, 0.34, H * 0.84, W - G + 0.006, 0.005, FIX.white));
+    return { parts: parts, studs: [] };
+  };
   K.gear = function (L, H, W) {
     var parts = [
       box(0.1, H - 0.16, 0.1, 0.9, H - 0.004, 0.9, 0.04, FIX.grey),
@@ -977,6 +1067,7 @@ window.BF = window.BF || {};
         _p.fromArray(dd.at);
         anchor.matrix.multiplyMatrices(pm, new THREE.Matrix4().makeTranslation(_p.x, _p.y, _p.z));
         anchor.matrix.decompose(anchor.position, anchor.quaternion, anchor.scale);
+        if (dd.scale) anchor.scale.multiply(_s.fromArray(dd.scale));   // e.g. a round fan stretched to fill an oval duct
         var mover = new THREE.Object3D();
         anchor.add(mover);
         for (var k = 0; k < parts.length; k++) {
@@ -993,7 +1084,7 @@ window.BF = window.BF || {};
         if (dd.type === 'flame') mover.visible = !!opts.fire;
         if (dd.type === 'lamp' && !opts.ghost) lamps.push({ piece: i, pos: new THREE.Vector3().setFromMatrixPosition(anchor.matrix) });
         group.add(anchor);
-        dyns.push({ type: dd.type, piece: i, anchor: anchor, mover: mover, disc: dd.discMesh || null, p: p, phase: (i * 0.618) % 1, len: dd.len || 1 });
+        dyns.push({ type: dd.type, piece: i, anchor: anchor, mover: mover, disc: dd.discMesh || null, p: p, phase: (i * 0.618) % 1, len: dd.len || 1, steady: !!dd.steady });
         dd.discMesh = null;
       }
     }
@@ -1117,7 +1208,7 @@ window.BF = window.BF || {};
         } else if (d.type === 'flame') {
           d.mover.visible = firing;
           if (firing) {
-            var fl = (0.8 + 0.25 * Math.sin(t * 53 + d.phase * 9) + 0.12 * Math.sin(t * 31)) * (1 + 0.35 * night), fw = (0.9 + 0.1 * fl) * (1 + 0.2 * night);
+            var fl = (d.steady ? 1 + 0.05 * Math.sin(t * 47 + d.phase * 9) : 0.8 + 0.25 * Math.sin(t * 53 + d.phase * 9) + 0.12 * Math.sin(t * 31)) * (1 + 0.35 * night), fw = (0.9 + 0.1 * fl) * (1 + 0.2 * night);
             d.mover.scale.set(fl, fw, fw);
           }
         } else if (d.type === 'lamp') {
@@ -1230,7 +1321,8 @@ window.BF = window.BF || {};
     } catch (e) { icon = { ok: false }; }
     return icon;
   }
-  var EXTRA = { prop: [0, 0.35, 0.35], turbo: [0, 0.3, 0.3], rubber: [0, 0.1, 0.1], jet: [0, 0, 0], rocket: [0, 0, 0], radial: [0.1, 0.05, 0.05] };
+  var EXTRA = { prop: [0, 0.35, 0.35], turbo: [0, 0.3, 0.3], rubber: [0, 0.1, 0.1], jet: [0, 0, 0], rocket: [0, 0, 0], radial: [0.1, 0.05, 0.05],
+    electric: [0, 0.16, 0.16], pusher: [0, 0.22, 0.22], fan: [0, 0, 0], ramjet: [0.1, 0, 0], booster: [0, 0, 0], battery: [0, 0.03, 0] };
   function drawIcon(canvas, kindId, colorHex, size, r, u) {
     if (!canvas || !canvas.getContext) return;
     var W = canvas.width || 64, H = canvas.height || 64;

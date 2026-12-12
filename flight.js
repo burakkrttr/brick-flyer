@@ -73,10 +73,16 @@ window.BF = window.BF || {};
     var row = el('div', 'bff-hud-row', hud);
     function stat(label) { var b = el('div', 'bff-stat', row); el('span', 'bff-lbl', b, label); return el('span', 'bff-val num', b, '0'); }
     var alt = stat('Height'), spd = stat('Speed');
-    var fuelBox = el('div', 'bff-fuel', hud);
+    var energy = el('div', 'bff-energy', hud);
+    var fuelBox = el('div', 'bff-fuel', energy);
     el('span', 'bff-lbl', fuelBox, 'Fuel');
     var fuelBar = el('div', 'bff-fuel-bar', fuelBox);
     var fuelFill = el('i', '', fuelBar);
+    // v6.2: battery charge for electric motors, beside the fuel bar
+    var chargeBox = el('div', 'bff-fuel bff-charge', energy);
+    el('span', 'bff-lbl', chargeBox, 'Charge');
+    var chargeBar = el('div', 'bff-fuel-bar', chargeBox);
+    var chargeFill = el('i', '', chargeBar);
     var engState = el('div', 'bff-eng-state', hud, '');
     var airBox = el('div', 'bff-air', hud);
     el('span', 'bff-lbl', airBox, 'Air');
@@ -189,7 +195,7 @@ window.BF = window.BF || {};
 
     dom = {
       container: container, root: root, stage: stage, holder: holder,
-      dist: dist, alt: alt, spd: spd, fuelBox: fuelBox, fuelFill: fuelFill, engState: engState,
+      dist: dist, alt: alt, spd: spd, fuelBox: fuelBox, fuelFill: fuelFill, chargeBox: chargeBox, chargeFill: chargeFill, engState: engState,
       attCv: attCv, attCtx: attCv.getContext('2d'), driftDot: driftDot, driftVal: driftVal,
       camBtn: camBtn, endBtn: endBtn, toast: toast, stick: stick, knob: knob, yawL: yawL, yawR: yawR, engBtn: engBtn,
       card: card, rTitle: rTitle, rDist: rDist, rTags: rTags, rCoins: rCoins, rFacts: rFacts, rTip: rTip, rWx: rWx, rNext: rNext,
@@ -1098,7 +1104,7 @@ window.BF = window.BF || {};
     s.ch = s.f.challenge && typeof s.f.challenge === 'object' ? s.f.challenge : null;
     s.airT = 0; s.lastFT = s.f.t || 0; s.rollT = 0; s.engT = 0;
     s.prevBest = Math.max(0, +s.state.best || 0);
-    s.acc = 0; s.last = 0; s.time = 0;
+    s.acc = 0; s.last = 0; s.time = 0; s.engUiT = 0;
     s.doneAt = -1; s.finished = false; s.early = false;
     s.particles = []; s.seenBroken = {}; s.debris = [];
     s.shake = 0; s.chuteK = 0; s.stallT = -9;
@@ -1158,6 +1164,7 @@ window.BF = window.BF || {};
     var hasEngine = s.engines.length > 0 && (s.stats.thrust || 0) > 0;
     dom.engBtn.hidden = !hasEngine;
     dom.fuelBox.hidden = !(s.f.fuel0 > 0);
+    dom.chargeBox.hidden = !(s.f.charge0 > 0);
     updateEngineUI();
     updateCamBtn();
     try { W3.renderer.domElement.focus({ preventScroll: true }); } catch (e) {}
@@ -1240,8 +1247,35 @@ window.BF = window.BF || {};
     dom.engBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
     // the switch can be on while nothing pushes any more (fuel gone, rocket or rubber spent)
     var spent = on && !firing && S.time > 0.5;
-    setText(dom.engState, S.engines.length ? (on ? (spent ? (S.f.fuel0 > 0 && !(S.f.fuel > 0) ? 'Out of fuel' : 'Engine spent') : 'Engine on') : 'Engine off') : 'Glider');
-    dom.engState.classList.toggle('off', !on || spent || !S.engines.length);
+    var txt = engineText(on, firing, spent);
+    setText(dom.engState, txt);
+    dom.engState.classList.toggle('off', !firing && !(on && !spent && txt === 'Engine on'));
+    dom.engState.classList.toggle('wait', !firing && on && /^Ramjet/.test(txt));
+  }
+  // what the engines are doing, in a few words; covers batteries, boosters that burn whatever the switch says, and ramjets waiting for speed
+  function engineText(on, firing, spent) {
+    if (!S.engines.length) return 'Glider';
+    var f = S.f, has = {}, fir = {};
+    for (var j = 0; j < S.engines.length; j++) {
+      var i = S.engines[j], p = S.pieces[i];
+      if (!p || (f.broken && f.broken[i])) continue;
+      has[p.k] = true; if (f.firing && f.firing[i]) fir[p.k] = true;
+    }
+    var fuelK = ['prop', 'turbo', 'radial', 'jet', 'pusher', 'fan', 'ramjet'].some(function (k) { return has[k]; });
+    var noFuel = f.fuel0 > 0 && !(f.fuel > 0), noCharge = has.electric && f.charge0 > 0 && !(f.charge > 0);
+    if (fir.booster && !on) return 'Booster burning';
+    if (!on) return 'Engine off';
+    if (firing) {
+      if (has.ramjet && !fir.ramjet && !noFuel) return 'Ramjet cold: ' + (BF.core && BF.core.RAM_V ? Math.round(BF.core.RAM_V * 3.6) : 144) + ' km/h lights it';
+      if (fir.ramjet) return 'Ramjet lit';
+      return 'Engine on';
+    }
+    if (S.time <= 0.5) return 'Engine on';
+    if (has.ramjet && !noFuel) return 'Ramjet cold: dive to ' + (BF.core && BF.core.RAM_V ? Math.round(BF.core.RAM_V * 3.6) : 144) + ' km/h';
+    if (noCharge && (!fuelK || noFuel)) return 'Battery flat';
+    if (noFuel && fuelK) return 'Out of fuel';
+    if (has.electric && !(f.charge0 > 0)) return 'No battery';
+    return spent ? 'Engine spent' : 'Engine on';
   }
   var CAM_NAMES = ['Chase', 'Side', 'Cockpit'];
   function cycleCamera() { if (!S) return; S.camMode = (S.camMode + 1) % 3; S.cam.init = false; updateCamBtn(); }
@@ -1271,7 +1305,7 @@ window.BF = window.BF || {};
     dom.muteBtn.setAttribute('aria-label', on ? 'Sound on (click to mute)' : 'Sound off (click to unmute)');
     dom.muteBtn.hidden = !BF.sound;
   }
-  var ENG_ORDER = ['rocket', 'jet', 'turbo', 'radial', 'prop', 'rubber'];
+  var ENG_ORDER = ['rocket', 'booster', 'jet', 'ramjet', 'turbo', 'radial', 'fan', 'prop', 'pusher', 'electric', 'rubber'];
   // continuous flight sounds: air rushing by (airspeed), the loudest firing engine, wheels rolling
   function flightSound(s, dt) {
     if (!BF.sound) return;
@@ -1461,7 +1495,8 @@ window.BF = window.BF || {};
     if (f.chute) s.chuteK = Math.min(1, s.chuteK + dt * 1.8);
     s.shake = Math.max(0, s.shake - dt);
     var fk = 0; for (var fi in (f.firing || {})) if (f.firing[fi]) fk++;
-    if (f.state !== 'done' && (f.engineOn !== s.lastEng || fk !== s.lastFiring)) { s.lastEng = f.engineOn; s.lastFiring = fk; updateEngineUI(); }
+    // also every half second: a ramjet waiting for speed, a flat battery or a never-firing motor change the words without any switch
+    if (f.state !== 'done' && (f.engineOn !== s.lastEng || fk !== s.lastFiring || s.time - (s.engUiT || 0) > 0.5)) { s.lastEng = f.engineOn; s.lastFiring = fk; s.engUiT = s.time; updateEngineUI(); }
 
     if (f.state === 'air' && f.x > 0) s.airT += Math.max(0, (f.t || 0) - s.lastFT);
     s.lastFT = f.t || 0;
@@ -1483,6 +1518,9 @@ window.BF = window.BF || {};
       if (ev === 'snap') toast('Snap! A piece broke off.');
       else if (ev === 'chute') toast('Parachute open!');
       else if (ev === 'fuelout') toast('Out of fuel. Glide it home!');
+      else if (ev === 'chargeout') toast('Batteries flat. Glide it home!');
+      else if (ev === 'boostout') toast('Booster burnt out.');
+      else if (ev === 'ramlight') { if (once(s, 'ramlight', 4)) { toast('Ramjet lit!'); snd('play', 'gust', { level: 0.5 }); } }
       else if (ev === 'stall') { if (s.time - s.stallT > 3) { toast('Stall! Lower the nose.'); s.stallT = s.time; } }
       else if (ev === 'gust') { if (once(s, 'gust', 3)) { toast('Gust!'); snd('play', 'gust', { level: clamp(s.wx.gust / 3, 0.5, 1) }); } if (!reduceMotion) s.shake = Math.max(s.shake, 0.18); }
       else if (ev === 'thermal') { if (once(s, 'thermal', 5)) toast('Rising air! Circle in it to climb.'); }
@@ -1586,7 +1624,8 @@ window.BF = window.BF || {};
       }
     }
   }
-  var EMIT = { jet: 40, rocket: 60, turbo: 10, prop: 5, rubber: 0, radial: 14 };
+  var EMIT = { jet: 40, rocket: 60, turbo: 10, prop: 5, rubber: 0, radial: 14, booster: 50, ramjet: 34, pusher: 4, fan: 6, electric: 0 };
+  var EMIT_BACK = { jet: 1.8, rocket: 1.8, booster: 2.2, ramjet: 1.4 };   // how far behind the piece (cells) the exhaust starts
   var _e = new THREE.Vector3(), _b = new THREE.Vector3();
   function emit(s, dt) {
     var f = s.f;
@@ -1599,9 +1638,9 @@ window.BF = window.BF || {};
         if (!f.firing[i] || (f.broken && f.broken[i])) continue;
         var p = s.pieces[i], rate = EMIT[p.k] || 0;
         if (!rate) continue;
-        var big = p.k === 'jet' || p.k === 'rocket';
+        var big = !!EMIT_BACK[p.k];
         if (p.k === 'radial') toWorld(s, p.x - 0.3, p.y + p.sy / 2 - 1 / LY(), p.z + (Math.random() < 0.5 ? 0.6 : p.sz - 0.6), _e);
-        else toWorld(s, p.x - (big ? 1.8 : 0.1), p.y + p.sy / 2, p.z + p.sz / 2, _e);
+        else toWorld(s, p.x - (EMIT_BACK[p.k] || 0.1), p.y + p.sy / 2, p.z + p.sz / 2, _e);
         var cnt = rate * dt * s.pk + Math.random() * Math.min(1, s.pk * 1.5);
         for (var k = 1; k <= cnt; k++) {
           var sp = big ? 6 + Math.random() * 4 : 2 + Math.random() * 2;
@@ -1609,7 +1648,7 @@ window.BF = window.BF || {};
             x: _e.x + (Math.random() - 0.5) * 0.2, y: _e.y + (Math.random() - 0.5) * 0.2, z: _e.z + (Math.random() - 0.5) * 0.2,
             vx: f.vx * 0.5 + _b.x * sp, vy: f.vy * 0.5 + _b.y * sp + 0.3, vz: f.vz * 0.5 + _b.z * sp,
             r: big ? 0.3 : 0.22, gr: big ? 1.1 : 0.7, life: big ? 1.1 + Math.random() * 0.5 : 0.7, t: 0,
-            k: p.k === 'rocket' && Math.random() < 0.3 ? 2 : 1
+            k: (p.k === 'rocket' && Math.random() < 0.3) || (p.k === 'booster' && Math.random() < 0.18) || (p.k === 'ramjet' && Math.random() < 0.4) ? 2 : 1
           });
         }
       }
@@ -1663,6 +1702,11 @@ window.BF = window.BF || {};
       var k = clamp(f.fuel / f.fuel0, 0, 1), w = Math.round(k * 100) + '%';
       if (dom.fuelFill.__w !== w) { dom.fuelFill.style.width = w; dom.fuelFill.__w = w; }
       dom.fuelBox.classList.toggle('low', k < 0.2);
+    }
+    if (f.charge0 > 0) {
+      var kc = clamp((f.charge || 0) / f.charge0, 0, 1), wc = Math.round(kc * 100) + '%';
+      if (dom.chargeFill.__w !== wc) { dom.chargeFill.style.width = wc; dom.chargeFill.__w = wc; }
+      dom.chargeBox.classList.toggle('low', kc < 0.2);
     }
     var z = f.z || 0, az = Math.abs(z);
     setText(dom.driftVal, az < 0.5 ? 'straight' : fmt(az) + ' m ' + (z > 0 ? 'right' : 'left'));

@@ -10,6 +10,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="flight.css">
+<link rel="stylesheet" href="shapes.css">
 </head>
 <body>
 
@@ -63,6 +64,8 @@
     <section class="build" aria-label="Build area">
       <div class="toolbar" role="toolbar" aria-label="Tools">
         <div class="seg" id="tools"></div>
+        <div class="seg qb" id="qbGroup" role="group" aria-label="Quick build" hidden><span class="lbl">Quick build</span><span class="seg" id="qbTools"></span></div>
+        <span class="tbbreak" aria-hidden="true"></span>
         <div class="seg">
           <button class="btn ico" id="undo" type="button" title="Undo (Ctrl+Z)" aria-label="Undo">&#8630;</button>
           <button class="btn ico" id="redo" type="button" title="Redo (Ctrl+Y)" aria-label="Redo">&#8631;</button>
@@ -70,7 +73,13 @@
         <button class="btn tog mirror" id="mirror" type="button" aria-pressed="true" title="Mirror: build both wings at once (X)">
           <span class="mi" aria-hidden="true"></span>Mirror <b id="mirrorTxt">on</b>
         </button>
+        <span class="axis" role="group" aria-labelledby="axisLbl" title="Where the plane's middle line runs. Mirror copies pieces across it. Changing it never moves pieces.">
+          <span class="lbl" id="axisLbl">Middle line</span>
+          <button class="btn sm axbtn" id="axisRow" type="button" aria-pressed="true" title="Middle on a stud row: for a body 1 or 3 studs wide">On a stud row</button>
+          <button class="btn sm axbtn" id="axisGap" type="button" aria-pressed="false" title="Middle between two rows: for a body 2 or 4 studs wide">Between two rows</button>
+        </span>
         <button class="btn tog paintTog" id="paintTog" type="button" aria-pressed="false" title="On: drag one finger to place a row. Off: drag one finger to turn the view.">Paint</button>
+        <button class="btn sm lockbtn" id="lockBtn" type="button" hidden title="Add plates over the seams so loose pieces hold (one undo step)">Lock loose pieces</button>
         <span class="status" id="status" aria-live="polite"></span>
         <button class="btn go" id="launch" type="button"><span class="lt">Launch</span><small class="why" id="launchWhy" hidden></small></button>
       </div>
@@ -83,19 +92,32 @@
           <button class="btn sm vbtn" id="viewTop" type="button" title="Look from the top: judge the wingspan here">Top</button>
           <button class="btn sm vbtn" id="view3dBtn" type="button" title="Free 3D view from the front right">3D</button>
           <button class="btn sm vbtn fit" id="viewFit" type="button" title="Fit the whole plane in the view">Fit</button>
+          <button class="btn sm vbtn lay" id="layerMode" type="button" aria-pressed="false" title="Layer mode: build one flat layer at a time (L)">Layers <kbd>L</kbd></button>
         </div>
         <div class="layerbox" id="layerBox">
+          <span class="lmtag" aria-hidden="true">Layer mode</span>
           <span class="lbl">Build height</span>
           <button class="btn ico sm" id="layerDown" type="button" aria-label="Lower build height (Page Down)" title="Lower (PgDn)">&minus;</button>
           <input type="range" id="layer" min="0" max="13" step="1" value="0" aria-label="Build height in layers">
           <button class="btn ico sm" id="layerUp" type="button" aria-label="Raise build height (Page Up)" title="Raise (PgUp)">+</button>
-          <output id="layerTxt" class="num" for="layer">on the plate</output>
+          <output id="layerTxt" class="num" for="layer">Layer 1: on the build plate</output>
           <button class="btn sm tog stepbtn" id="layerStep" type="button" aria-pressed="false" hidden>Step: plate</button>
+          <span class="linfo" id="layerInfo" hidden></span>
+          <button class="btn sm go3d" id="layerBack" type="button" hidden title="Back to the 3D view (L or Esc)">Back to 3D</button>
+        </div>
+        <div class="fixbar" id="fixBar" role="status" hidden>
+          <span id="fixTxt"></span>
+          <button class="btn sm" id="fixBtn" type="button">Centre it</button>
+          <button class="btn ico sm" id="fixClose" type="button" aria-label="Dismiss" title="Dismiss">&times;</button>
         </div>
         <p class="hint" id="hint"></p>
         <span class="legend vlegend">
-          <span><i class="mk-bal" aria-hidden="true"></i> Balance</span>
-          <span><i class="mk-lift" aria-hidden="true"></i> Lift centre</span>
+          <span class="lmhide"><i class="mk-bal" aria-hidden="true"></i> Balance</span>
+          <span class="lmhide"><i class="mk-lift" aria-hidden="true"></i> Lift centre</span>
+          <span class="lmonly"><i class="mk-here" aria-hidden="true"></i> This layer</span>
+          <span class="lmonly"><i class="mk-stud" aria-hidden="true"></i> Studs below: holds</span>
+          <span class="lmonly"><i class="mk-above" aria-hidden="true"></i> Hidden above</span>
+          <span class="lmonly"><i class="mk-thru" aria-hidden="true"></i> Passes through</span>
           <span id="legLoose" hidden><i class="mk-loose" aria-hidden="true"></i> Loose</span>
           <span id="legWeak" hidden><i class="mk-weak" aria-hidden="true"></i> Weak spot</span>
           <span id="legJoint" hidden><i class="mk-joint" aria-hidden="true"></i> Joint</span>
@@ -116,7 +138,7 @@
       <div class="underbar">
         <span class="seg">
           <span class="lbl">Show</span>
-          <button class="btn tog sm" id="showLift" type="button" aria-pressed="false" title="Show lift and wingspan (L)">Lift</button>
+          <button class="btn tog sm" id="showLift" type="button" aria-pressed="false" title="Show lift and wingspan (U)">Lift</button>
           <button class="btn tog sm" id="showDrag" type="button" aria-pressed="false" title="Show air drag (D)">Air drag</button>
           <button class="btn tog sm" id="showWeak" type="button" aria-pressed="true" title="Show weak spots (K)">Weak spots</button>
           <button class="btn tog sm" id="showJoints" type="button" aria-pressed="false" title="Show where pieces hold each other (J)">Joints</button>
@@ -143,6 +165,7 @@
           <button class="btn sm tog" id="flip" type="button" aria-pressed="false" title="Upside down (F)">Upside down <kbd>F</kbd></button></div>
         <div class="selgrp"><span class="lbl">Colour <kbd>C</kbd> <span id="colName"></span></span><div class="colors" id="colors"></div></div>
       </div>
+      <div class="toolpanels" id="toolPanels" hidden></div>
     </section>
 
     <aside class="col side" aria-label="Plane stats and shop">
@@ -192,11 +215,13 @@
           <li>Click to place. Drag to place a row.</li>
           <li>Right-drag to turn the view. Wheel to zoom. Middle-drag to pan.</li>
           <li>Right-click a piece to erase it.</li>
-          <li><kbd>B</kbd> place <kbd>E</kbd> erase <kbd>I</kbd> pick <kbd>P</kbd> colour</li>
+          <li><kbd>B</kbd> place <kbd>E</kbd> erase <kbd>I</kbd> pick <kbd>P</kbd> colour <kbd>M</kbd> move</li>
+          <li><kbd>L</kbd> layer mode: one flat layer from above, every click lands on it.</li>
+          <li>Arrow keys nudge the ghost (or, with Move, the selected piece). <kbd>Esc</kbd> resets.</li>
           <li><kbd>R</kbd> turn <kbd>F</kbd> flip <kbd>[</kbd> <kbd>]</kbd> size <kbd>C</kbd> colour <kbd>X</kbd> mirror</li>
-          <li><kbd>PgUp</kbd> <kbd>PgDn</kbd> build height. A brick is 3 plates tall; "Step: brick" jumps whole bricks.</li>
+          <li><kbd>PgUp</kbd> <kbd>PgDn</kbd> layer (<kbd>Shift</kbd>: a whole brick). A brick is 3 plates tall.</li>
           <li><kbd>Ctrl</kbd>+<kbd>Z</kbd> undo, <kbd>Ctrl</kbd>+<kbd>Y</kbd> redo</li>
-          <li><kbd>L</kbd> lift <kbd>D</kbd> air drag <kbd>K</kbd> weak spots <kbd>J</kbd> joints</li>
+          <li><kbd>U</kbd> lift <kbd>D</kbd> air drag <kbd>K</kbd> weak spots <kbd>J</kbd> joints</li>
           <li>Orange pieces are loose. Launch waits until every piece holds.</li>
         </ul>
         <p class="howfly">In flight: <kbd>W</kbd> <kbd>S</kbd> nose, <kbd>A</kbd> <kbd>D</kbd> roll, <kbd>Q</kbd> <kbd>E</kbd> turn, <kbd>Space</kbd> engine.</p>
@@ -227,5 +252,6 @@
 <script src="flight.js"></script>
 <script src="sound.js"></script>
 <script src="builder.js"></script>
+<script src="shapes.js"></script>
 </body>
 </html>
